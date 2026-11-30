@@ -2,7 +2,7 @@
 
 本文档总结把上游 Go 新版本合并进 OpenHarmony 开发分支（`main`）的完整流程、关键要点、踩过的坑与验证方法。
 它最初写于 go1.24.5 → go1.26.5 那一轮（§6 的坑即出自那次合并），此后随 go1.27.1 更新过；
-**§4.2 / §6.7 / §6.8 是当前（go1.27.1）内容**，§6 其余小节保留为历史记录。后续升级（1.27.2、1.28）可直接复用本流程。
+**§4.2 / §6.7 / §6.8 是当前（go1.27.4）内容**，§6 其余小节保留为历史记录。后续升级（1.27.5、1.28）可直接复用本流程。
 
 ---
 
@@ -10,7 +10,7 @@
 
 | 项 | 值 |
 |---|---|
-| 开发分支 / 主分支 | `main`（默认分支，上游 `go1.27.1` + OHOS delta；2026-09-25 起主干开发已在此，`ohos-1.27-base` 为其祖先保留为历史。「main 与开发分支无共同历史、需 commit-tree 桥接」是早期 vintage 树时的情形，已不适用——见 §8.2） |
+| 开发分支 / 主分支 | `main`（默认分支，上游 `go1.27.4` + OHOS delta；2026-09-25 起主干开发已在此，`ohos-1.27-base` 为其祖先保留为历史。「main 与开发分支无共同历史、需 commit-tree 桥接」是早期 vintage 树时的情形，已不适用——见 §8.2） |
 | 上游仓库 | `upstream` = github.com/golang/go（**上游主干叫 `master`，不是 `main`**） |
 | OHOS 参考 | `sig` = gitcode.com/openharmony-sig/ohos_golang_go |
 | 发布仓库 | `origin` = github.com/sysit/ohos-go |
@@ -29,7 +29,7 @@
 ## 2. 合并流程总览
 
 ```
-1. 提取 OHOS delta（相对上一个上游 tag，当前是 go1.27.1）
+1. 提取 OHOS delta（相对上一个上游 tag，当前是 go1.27.4）
 2. 拉取上游目标版本 tag
 3. git merge tag（产生冲突）
 4. 分类冲突：
@@ -77,7 +77,7 @@ delta 保存到临时目录（如 `/tmp/ohos-merge/`），每个混合冲突文�
 - `crypto/x509/parser_test.go`、`verify_test.go`、`verify.go`（约束匹配移到泛型 constraints.go，取代 OHOS reversedDomainsCache 优化）
 - `encoding/pem/pem.go`（OHOS 加的 `getLine` 上游已有）
 - `os/exec/lp_plan9.go`、`lp_windows.go`（lookPath 重构上游已含 validateLookPath）
-- `runtime/runtime2.go`（allpSnapshot 上游已原生）
+- `runtime/runtime2.go` 的 allpSnapshot hunk（上游已原生；**该文件不能整份取 theirs**，它现在仍带 `var libmusl bool`）
 - `net/url/url.go`、`url_test.go`
 - `runtime/crash_cgo_test.go` 的大部（1.26.5 重构为 race.Enabled 跳过）
 
@@ -130,7 +130,10 @@ comm -23 /tmp/up.txt /tmp/local.txt        # 输出必须为空
 | 特性 | 关键位置 |
 |---|---|
 | musl TLS 检测 | `runtime/os_linux.go` 的 `_cgo_is_musl` / `libmusl` / `libpreinit` |
-| musl 环境变量 | `runtime1.go` 的 `procEnviron` / `muslEnviron` / `goenvs_musl` / `readNullTerminatedStringsFromFile` |
+| musl 早期 GODEBUG（**不可分配内存**） | `runtime/proc.go` 的 `getGodebugEarly` musl 分支（跑在 `mallocinit` 之前） |
+| musl 环境变量 | `runtime1.go` 的 `muslEnviron` / `goenvs_musl` / `readNullTerminatedStringsFromFile`（跑在 `mallocinit` 之后，允许分配） |
+| 39 位堆地址 | `runtime/malloc.go` 的 `heapAddrBits`（openharmony/arm64 取 39） |
+| TLS 模型 | `cmd/go/internal/work/init.go` 的 `tlsModelFor`（只对 openharmony 给 `-tls=GD`）；`cmd/asm` 的 `-tls` 旗标与 `test/tls_*.s` |
 | TLS_GD reloc | `objabi/reloctype.go` 的 `R_AMD64_TLS_GD`、`R_ARM64_TLS_GD`（编号靠后追加） |
 | amd64 TLS 描述符 | `cmd/internal/obj/x86/asm6.go`（`ctxt.Tls=="GD" || (isOpenharmony && Flag_shared)`） |
 | arm64 TLS_GD | `cmd/internal/obj/arm64/asm7.go`（case 编号需避开上游已占用的号） |
@@ -206,13 +209,13 @@ B 层那 17 个包的环回类 FAIL 一度看起来像 port 缺陷（症状是 n
 **装 `-exec` 包装**（普通 `make.bash` 不装它 —— `cmdbootstrap` 里 `goos` 此时等于宿主的 `gohostos`，`wrapperPathFor` 返回空；只有 `GOOS=openharmony ./make.bash` 走交叉自举分支才会自动装）：
 
 ```bash
-cd misc && $GOROOT/bin/go build -o $GOROOT/bin/go_openharmony_arm64_exec ./go_openharmony_exec
+cd misc && $GOROOT/bin/go build -trimpath -o $GOROOT/bin/go_openharmony_arm64_exec ./go_openharmony_exec
 cp $GOROOT/bin/go_openharmony_arm64_exec $GOROOT/bin/go_openharmony_amd64_exec
 ```
 
 `$GOROOT/bin` 必须在 `PATH` 上，否则 `go` 的 `pathcache.LookPath("go_openharmony_arm64_exec")`（`cmd/go/internal/work/build.go:909`）找不到它。设备由 `OHOS_HDC` / `OHOS_TARGET` 选（默认 `hdc` 与模拟器 `127.0.0.1:5555`）。
 
-**这一段为何要手装：** `cmd/dist/build.go` 的 `wrapperPathFor` 里 `openharmony` 那条分支与上游 android/ios 逐字同形，只在 `oldgoos != gohostos` 时命中 —— 即只有交叉自举（`GOOS=openharmony GOARCH=arm64 ./make.bash`）才自动装，普通自举下返回空。该分支**未在完整交叉自举中执行过**，但其载荷已按 dist 的原命令单验（`GOOS=darwin GOARCH=arm64 go build -o <tmp> misc/go_openharmony_exec/main.go`，rc=0，产物在宿主上行为正确），残差风险只有那 3 行 `goos` 管道，与 android 一致。
+**这一段为何要手装：** `cmd/dist/build.go` 的 `wrapperPathFor` 里 `openharmony` 那条分支与上游 android/ios 逐字同形，只在目标是 openharmony 且 `gohostos != "openharmony"` 时命中 —— 即只有交叉自举（`GOOS=openharmony GOARCH=arm64 ./make.bash`）才自动装，普通自举下返回空。该分支**未在完整交叉自举中执行过**，但其载荷已按 dist 的原命令单验（`GOOS=darwin GOARCH=arm64 go build -o <tmp> misc/go_openharmony_exec/main.go`，rc=0，产物在宿主上行为正确），残差风险只有那 3 行 `goos` 管道，与 android 一致。
 
 **回归测试已入 dist：** `src/cmd/dist/test.go` 注册了 `misc:execwrapper`（`./all.bash` 会跑），跑的就是本包装的退出码解析。它存在的原因是一次真实故障：`exitFilter.code` 的零值 0 与 `code < 0` 的判断让"设备没回传状态"分支成为死代码，于是设备根本没执行任何东西也会返回成功。改 `main.go` 的退出码路径时这条测试会挡下来。
 
@@ -403,9 +406,9 @@ cp ../bin/go_openharmony_arm64_exec ../bin/go_openharmony_amd64_exec
 > （`cmd/dist` 里的那份在 `build.go:1708`，自带 `-trimpath`）。少了它，包装是整棵发布树里
 > 唯一嵌着构建机绝对路径的文件，两个后果：
 > 1. tar 包里泄出构建目录；
-> 2. 包装内的 `runtime.GOROOT()` 是**构建机**的路径，而 `findGoroot`
->    （`misc/go_openharmony_exec/main.go`）优先信包装自身位置、只把 `runtime.GOROOT()`
->    当兜底 —— 于是解包到别处的树拿到的 host GOROOT 是错的，
+> 2. 包装内的 `runtime.GOROOT()` 是**构建机**的路径，而当时的 `findGoroot`
+>    （`misc/go_openharmony_exec/main.go`）把 `runtime.GOROOT()` 当兜底（现已改为
+>    `go env GOROOT`，不再查它）—— 于是解包到别处的树拿到的 host GOROOT 是错的，
 >    `deviceCwdFor` 算出跨目录的 `../..`，退化成 `pushSourceTree`（只镜像包目录），
 >    所有 `../../testdata/...` 读操作 ENOENT。**症状是 12 个包在设备上假红，看起来像 port 缺陷。**
 > 现在有 `TestGorootFromExecutable` 钉住「自身位置优先」这条规则，但那测的是**规则**，
@@ -563,7 +566,7 @@ cd /root/ohos-go && tar czf /opt/go1.27.1-ohos-beta2-linux-amd64.tar.gz \
 F=<tarball>
 # 1. 成员名。词汇表要和打包命令里的 --exclude 对齐 —— 只写几个显眼的词，
 #    「必须为空」证明的只是那几个词没进包，不是排干净了。
-tar tzf $F | grep -E 'ohos-test-results|\.DS_Store|\.hvigor|resume\.sh|^[^/]+/\.git/|local\.properties|/entry/build/'  # 必须为空
+tar tzf $F | grep -E 'ohos-test-results|\.DS_Store|\.hvigor|resume\.sh|^[^/]+/\.git/|local\.properties|/entry/build/|/\.claude/|/CLAUDE\.md$|/openharmony_[a-z0-9_]+/'  # 必须为空
 tar tzf $F | wc -l                                        # ≈17470（只随新增源码文件增长）；暴增说明排漏了
 # 2. 字节数。这才是看得见「目标架构工具链缓存」的那把尺（见本节开头）。
 ls -lh $F                                                 # 69M；明显更大就是排漏了
@@ -644,7 +647,7 @@ git diff <上游tag> -- src/internal/platform/zosarch.go  # openharmony 条目�
 
 # 3) 设备上跑测试（-exec 包装自动执行）
 #    前提：用仓库的 ./bin/go，$GOROOT/bin 在 PATH 上（否则 go 找不到包装 → exec format error）
-export PATH="$PWD/bin:$PATH"
+export PATH="$PWD/../bin:$PATH"
 GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1 ../bin/go test strings
 
 # 4) 能力验收夹具（misc/openharmony/，结论见 §4.2）

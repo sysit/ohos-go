@@ -5,6 +5,9 @@
 //go:build linux
 
 #include <stddef.h>
+// glibc only defines __GLIBC__ once one of its headers has been included, and
+// <stddef.h> alone does not count. Without this line every libc reads as musl.
+#include <features.h>
 
 extern char **environ;
 

@@ -1,16 +1,16 @@
-# OHOS Go 工具链安装（go1.27.1-ohos）
+# OHOS Go 工具链安装（go1.27.4-ohos）
 
 ## 这是什么
 
 `golang/go` 的 fork，把 **OpenHarmony (OHOS)** 加成受支持的 `GOOS`。基线是上游
-**go1.27.1**（`VERSION` 文件是权威）。发布形态是**预编译树 + tag**，所以你不需要
+**go1.27.4**（`VERSION` 文件是权威）。发布形态是**预编译树 + tag**，所以你不需要
 `./make.bash`（那要 3 阶段自举，还要一个 go1.24.6+ 的 bootstrap）。
 
 本版本发布 **darwin/arm64** 与 **linux/amd64** 两个宿主 —— 两份都在各自宿主上全量
 重建并实测过，不是交叉产出的。其他宿主可自行 `make.bash`（见文末）。
 支持的目标只有 `openharmony/arm64` 与 `openharmony/amd64` —— **与宿主架构无关**。
 
-> **版本串**：`VERSION` 与 `go version` 都报 **`go1.27.1-ohos`**，好区分 fork 与上游。
+> **版本串**：`VERSION` 与 `go version` 都报 **`go1.27.4-ohos`**，好区分 fork 与上游。
 > （已发布的 **beta1** tarball 早于这处改动，里面报的还是裸 `go1.27.1`，与上游逐字相同。）
 >
 > **下载 beta2 的用户**：文件名里带 `-beta2-`（`go1.27.1-ohos-beta2-<宿主>.tar.gz`），
@@ -22,13 +22,13 @@
 挑你宿主的那份（`<宿主>` = `darwin-arm64` 或 `linux-amd64`）：
 
 ```bash
-shasum -a 256 -c go1.27.1-ohos-<宿主>.tar.gz.sha256   # Linux 用 sha256sum -c
-cd ~ && tar xzf /path/to/go1.27.1-ohos-<宿主>.tar.gz
-# → ~/go1.27.1-ohos
+shasum -a 256 -c go1.27.4-ohos-<宿主>.tar.gz.sha256   # Linux 用 sha256sum -c
+cd ~ && tar xzf /path/to/go1.27.4-ohos-<宿主>.tar.gz
+# → ~/go1.27.4-ohos
 ```
 
 **解出来的目录就是 `OHOS_GO_ROOT`。** 下游 `v2rayHM/scripts/build_libxray_ohos.sh`
-默认取 `$HOME/go1.27.1-ohos`（`OHOS_GO_ROOT="${OHOS_GO_ROOT:-$HOME/go1.27.1-ohos}"`），
+默认取 `$HOME/go1.27.4-ohos`（`OHOS_GO_ROOT="${OHOS_GO_ROOT:-$HOME/go1.27.4-ohos}"`），
 所以解到 `$HOME` 正好对上默认值，不用配任何变量。
 
 **整棵树要原样保留。** `go` 靠**自身二进制所在路径**推 `GOROOT`，把 `bin/go` 单独拷走
@@ -44,7 +44,7 @@ cd ~ && tar xzf /path/to/go1.27.1-ohos-<宿主>.tar.gz
 aarch64 二进制，报 **`exec format error`** —— 一个完全指错方向的错。
 
 ```bash
-export PATH="$HOME/go1.27.1-ohos/bin:$PATH"
+export PATH="$HOME/go1.27.4-ohos/bin:$PATH"
 ```
 
 ### 2. `CC` 必须是 OHOS SDK 里 clang 的**绝对路径**
@@ -101,7 +101,7 @@ amd64 的默认构建直接死在 `cannot handle R_AMD64_TLS_GD ... when linking
 
 ```bash
 export GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1
-export PATH="$HOME/go1.27.1-ohos/bin:$PATH"
+export PATH="$HOME/go1.27.4-ohos/bin:$PATH"
 export OHOS_SDK=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony
 export CC="$OHOS_SDK/native/llvm/bin/clang --target=aarch64-linux-ohos \
   --sysroot=$OHOS_SDK/native/sysroot -D__MUSL__"
@@ -181,8 +181,8 @@ go clean -cache          # 或用新的 GOCACHE 目录
 
 验收结论（每种 buildmode、sanitizer、TLS、x509 的实际可用性）在
 `docs/go-upgrade-guide.md` **§4.2**，每条都附设备上的实测证据。
-本版本的已知问题清单在 `docs/ohos-release-notes-v1.27.1-ohos.md`（beta2 用户看
-`docs/ohos-release-notes-v1.27.1-beta2.md`）。
+已知问题清单见最近一份 release notes：`docs/ohos-release-notes-v1.27.2-ohos-beta1.md`
+（v1.27.4 的 notes 随发版新增为 `docs/ohos-release-notes-v1.27.4-ohos.md`）。
 
 ## 上游跟进（这个移植怎么保鲜）
 
