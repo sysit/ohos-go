@@ -109,6 +109,13 @@ tree_fingerprint() {
 	done | sha256_stdin
 }
 
+# 续跑键 = 树指纹 + 运行模式。默认带 -short，--long 不带，两种模式跑的不是同一批用例
+# （--long 的意义正是把 testing.Short() 保护的用例也跑一遍），所以同一棵树上短模式的
+# PASS 不能替长模式作数 —— 否则「先默认跑、再 --long」会把所有包当已通过跳过并以 0 退出。
+resume_key() {
+	printf '%s-%s' "$(tree_fingerprint)" "$([ -n "$SHORT" ] && echo short || echo long)"
+}
+
 # 「这行结论算不算本轮已 PASS」——跳过判据**只此一处**，主循环和 --selftest 共用。
 # 各写一份迟早在列号上漂移，而漂移的后果正是这个脚本要修的毛病：看着全绿。
 already_passed() {
@@ -156,8 +163,21 @@ selftest() {
 	mkdir -p "$ROOT/bin/openharmony_arm64" && printf d >"$ROOT/bin/openharmony_arm64/compile"
 	[ "$fp3" = "$(tree_fingerprint)" ] || { echo "selftest: bin/ 子目录（目标工具链缓存）影响了指纹 —— 续跑会失效" >&2; rc=1; }
 
+	# 续跑键带运行模式：同一棵树上短模式的 PASS 不能替长模式作数，否则「先默认跑、再 --long」
+	# 会被整轮跳过并以 0 退出。两例共用上面那棵临时树。
+	SHORT=-short; FP=$(resume_key); k_short=$FP
+	printf 'f\tPASS\t1\t-\t%s\n' "$FP" >>"$RESULTS"	# 短模式已 PASS
+	SHORT=;      FP=$(resume_key); k_long=$FP
+	[ "$k_short" != "$k_long" ] || { echo "selftest: 换了 -short/--long 续跑键却没变 —— --long 会被整轮跳过" >&2; rc=1; }
+	if already_passed f; then
+		echo "selftest: 短模式的 PASS 被当成 --long 已通过" >&2
+		rc=1
+	fi
+	SHORT=-short; FP=$k_short
+	already_passed f || { echo "selftest: 同一棵树同模式应当跳过" >&2; rc=1; }
+
 	rm -rf "$tmp"
-	[ "$rc" = 0 ] && echo "selftest: ok（6 例判据 + 4 例指纹）"
+	[ "$rc" = 0 ] && echo "selftest: ok（6 例判据 + 2 例模式 + 4 例指纹）"
 	return "$rc"
 }
 
@@ -278,14 +298,14 @@ RESULTS="$OUT/results.tsv"
 [ -f "$RESULTS" ] || printf 'package\tstatus\tseconds\tskips\ttoolchain\n' >"$RESULTS"
 MARK="$OUT/.timed-out"
 
-FP=$(tree_fingerprint)
+FP=$(resume_key)
 if ! head -1 "$RESULTS" | grep -q toolchain; then
 	echo "==> 注意：${RESULTS} 是旧格式（无 toolchain 列），里面的结论来源不明，本轮全部重跑"
 fi
 
 echo "==> 工具链 $("$GOTOOL" version)"
 echo "==> 被测树 ${ROOT}$([ "$EXTERNAL" = 1 ] && echo "（交付物，非本仓库）")"
-echo "==> 指纹 ${FP:0:12}（整棵 bin/ 的 sha256）—— 结果按它记账，换树即失效"
+echo "==> 指纹 ${FP:0:12}（整棵 bin/ 的 sha256）+ 模式 ${FP##*-} —— 结果按它记账，换树或换 -short/--long 即失效（旧结果文件没有模式后缀，会全部重跑一次）"
 # 变量一律加花括号：bash 3.2（macOS 自带）会把紧跟 `$VAR` 的多字节字符当成变量名
 # 的一部分，`$OHOS_TARGET，` 会报 "unbound variable"。这里全是中文，必踩。
 echo "==> 目标 ${OHOS_TARGET}，${#PKGS[@]} 个包，主机墙钟 ${HOST_TIMEOUT}s（设备侧 -timeout ${DEV_TIMEOUT}s）"

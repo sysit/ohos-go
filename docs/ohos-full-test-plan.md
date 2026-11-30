@@ -31,7 +31,7 @@
 
 **几个必须知道的机制细节：**
 
-- **【硬前提】设备测试一律用仓库自带的 `./bin/go`，不要用 `~/go1.27.1-ohos`。** 后者是 2026-09-19 20:29 构建的**旧树，早于 `2417e0834a9`**：它的 `DefaultPIE` 少了 `openharmony`，产出非 PIE 二进制，凡是需要外部链接（cgo）的测试二进制一上设备就在 `init()` 前 `Signal 11`（0.15 s 即挂）。仓库 `bin/go`（21:08）是对的 —— 实测 `e_type=3`（ET_DYN）+ 解释器 `/lib/ld-musl-aarch64.so.1`。**`~/go1.27.1-ohos` 同时是下游 v2rayHM 的 `OHOS_GO_ROOT`，它过期意味着下游会编出 Signal 11 的产物（见 §9 风险）。**
+- **【硬前提】设备测试一律用仓库自带的 `./bin/go`。**（⚠️ 更正 2026-09-23：`~/go1.27.1-ohos` 已按 guide §6.7 刷新并通过验收，下面这段描述的是刷新前的状态，留作事故记录；「一律用仓库 `./bin/go`」仍是纪律 —— 装出来的树永远可能落后一步。）当时那棵树是 2026-09-19 20:29 构建的**旧树，早于 `2417e0834a9`**：它的 `DefaultPIE` 少了 `openharmony`，产出非 PIE 二进制，凡是需要外部链接（cgo）的测试二进制一上设备就在 `init()` 前 `Signal 11`（0.15 s 即挂）。仓库 `bin/go`（21:08）是对的 —— 实测 `e_type=3`（ET_DYN）+ 解释器 `/lib/ld-musl-aarch64.so.1`。**`~/go1.27.1-ohos` 同时是下游 v2rayHM 的 `OHOS_GO_ROOT`，它过期意味着下游会编出 Signal 11 的产物（见 §9 风险）。**
 - **【硬前提】`CC` 必须写 SDK clang 的绝对路径。** 裸 `clang` 会解析到 `/usr/bin/clang`（Apple clang），它不认 `aarch64-linux-ohos`，报 `posix_spawn failed: No such file or directory`。**这个文档缺口 2026-09-21 已补齐**：`CLAUDE.md`、merge skill §6、`docs/go-upgrade-guide.md` 的能力验收夹具一节现在都写绝对路径（原先只有 `runtests.sh` 是；照抄旧示例会中招，因为 SDK clang 通常不在 PATH 最前）：
   ```bash
   CC="$SDK/native/llvm/bin/clang --target=aarch64-linux-ohos --sysroot=$SDK/native/sysroot -D__MUSL__"
@@ -40,7 +40,7 @@
 
 - **包装要手装进 `$GOROOT/bin`**，且普通 `make.bash` 不会装它（`wrapperPathFor` 只在 `GOOS=openharmony` 交叉自举时才命中）：
   ```bash
-  cd misc && $GOROOT/bin/go build -o $GOROOT/bin/go_openharmony_arm64_exec ./go_openharmony_exec
+  cd misc && $GOROOT/bin/go build -trimpath -o $GOROOT/bin/go_openharmony_arm64_exec ./go_openharmony_exec
   cp $GOROOT/bin/go_openharmony_arm64_exec $GOROOT/bin/go_openharmony_amd64_exec
   ```
 - **`$GOROOT/bin` 必须在 `PATH` 上**（`export PATH="$GOROOT/bin:$PATH"`），否则 `pathcache.LookPath` 找不到包装（`cmd/go/internal/work/build.go:909`），症状是 `fork/exec …/pkg.test: exec format error` —— 宿主直接去 exec 交叉二进制了。它**只查 PATH，没有 `$GOROOT/bin` 兜底**（`src/cmd/internal/pathcache/lookpath.go` 就是裸 `exec.LookPath`）。
@@ -919,7 +919,7 @@ C 层快到**可以整轮重跑**（这也是 §5.10 那句「每次发版多花
 脚本已兑现的特性：
 
 - **per-case 超时**，卡住的用例不拖垮整轮。两层：设备侧 `go test -timeout` + **主机侧看门狗**（`-t`，默认 300 s）。后者不可省 —— `go test` 自己的 `-timeout` 是设备侧测试二进制执行的，hdc 一卡，主机侧没有任何东西会杀掉这次调用
-- **可续跑**：结果落盘（每包一行 `pkg status seconds skips`），重跑跳过已 PASS（`--force` 重跑）
+- **可续跑**：结果落盘（每包一行 `pkg status seconds skips toolchain`，第 5 列是续跑键 = 树指纹 + 运行模式），重跑跳过已 PASS（`--force` 重跑）
 - **SKIP 计数**：`-v` 时统计 `--- SKIP` 数落进 `results.tsv`。SKIP 突然变多 = 测试在悄悄失效
 - **退出码语义**：`0` 全绿；非零 = 有 FAIL/TIMEOUT/WRAPPER。**不允许「设备没回传状态」被算成 PASS** —— 这正是 `480afb8fc47` 修的那个 bug
 - **失败分类**：PASS / FAIL / TIMEOUT / WRAPPER 四态。**WRAPPER 单列很值**：它代表「包装或设备连接本身出错」（如目标不可达），和「测试跑了但挂了」是完全不同的排查方向，混进 FAIL 会把信号淹没。注意 `go test` 会把包装的 125 压成 1，所以**只能按日志里的 `go_openharmony_exec:` 前缀认**，不能按退出码
@@ -944,7 +944,7 @@ C 层快到**可以整轮重跑**（这也是 §5.10 那句「每次发版多花
 |---|---|
 | ~~harness 缺陷淹没真信号~~（**已闭环**） | 原风险：包装缺「建工作目录 + 推源文件树 + 下发 env」，会让 cwd/testdata/env 三类测试成片 FAIL。三项**均已补掉并实测兑现**：cwd/testdata 见 §7 阶段 0.4，GOROOT 整树镜像 + 设备原生 `go` + env 白名单见 **§5.6（36 FAIL → 23 FAIL）**。**残留（2026-09-22 已全部收口）**：`SSL_CERT_FILE` 已能下发；而 `crypto/x509` 与「环回 TCP listen 被禁」两类**都已在应用域用 HAP 夹具证伪** —— 前者应用域读得到系统根（无需 env），后者应用域 bind/listen/accept 全通。**两者原先记的「设备权限」都是 `sh` 域的载体限制，不是平台限制。** 见 §5.3 收口段与 release notes 已知问题 2。 |
 | **旧工具链污染测量**（已中过一次） | `~/go1.27.1-ohos` 早于 `2417e0834a9`，本轮第一遍测量全部作废重跑。**跑之前先核对工具链出处**（`git show HEAD:src/internal/platform/supported.go | grep -A2 'func DefaultPIE'` 应含 `openharmony`），别信目录名里的版本号。 |
-| **下游拿到过期工具链** | `~/go1.27.1-ohos` 就是 v2rayHM 的 `OHOS_GO_ROOT`，它缺 PIE 修复与 FIPS 修复（构建于 `2417e0834a9` 之前 —— 该提交是 09-19 21:24，FIPS 那个更晚）。**2026-09-22 做了 A/B 实测来界定波及面**（同一个 `cgomin`/`cshared` 夹具，只换工具链，都在模拟器上跑）：<br>• **c-shared `.so`（v2rayHM 实际产出的形态）：过期树产物 `Add(40,2)=42` / exit 0 —— 不受影响。** c-shared 走外部链接（clang 按 `--target` 自选 loader）且 `Flag_shared` → TLS 走 GD；`.so` 本身也没有 `PT_INTERP`（实测两者都是 0 段）。<br>• **cgo 可执行文件：过期树产物 `Signal 11` / exit 139，仓库树 `main reached` / exit 0 —— 确实坏。**<br>所以**别笼统说「下游会 Signal 11」** —— 受影响的是**可执行文件**（`go test` 二进制也是这一类），而 v2rayHM 编的是 `.so`。仍建议刷新那棵树（配方见 `docs/go-upgrade-guide.md` §6.7），但**不是**「一放出去就有人踩」的阻断项。 |
+| **下游拿到过期工具链** | `~/go1.27.1-ohos` 就是 v2rayHM 的 `OHOS_GO_ROOT`，它已在 2026-09-23 刷新（刷新前缺 PIE 修复与 FIPS 修复，旧树构建于 `2417e0834a9` 之前 —— 该提交是 09-19 21:24，FIPS 那个更晚）。**2026-09-22 做了 A/B 实测来界定波及面**（同一个 `cgomin`/`cshared` 夹具，只换工具链，都在模拟器上跑）：<br>• **c-shared `.so`（v2rayHM 实际产出的形态）：过期树产物 `Add(40,2)=42` / exit 0 —— 不受影响。** c-shared 走外部链接（clang 按 `--target` 自选 loader）且 `Flag_shared` → TLS 走 GD；`.so` 本身也没有 `PT_INTERP`（实测两者都是 0 段）。<br>• **cgo 可执行文件：过期树产物 `Signal 11` / exit 139，仓库树 `main reached` / exit 0 —— 确实坏。**<br>所以**别笼统说「下游会 Signal 11」** —— 受影响的是**可执行文件**（`go test` 二进制也是这一类），而 v2rayHM 编的是 `.so`。仍建议刷新那棵树（配方见 `docs/go-upgrade-guide.md` §6.7），但**不是**「一放出去就有人踩」的阻断项。 |
 | 假通过 | 已发生过一次（`480afb8fc47`）。任何「结果解析」路径都要有回归测试，新脚本复用 `newExitFilter` 而不是自己拼 |
 | **模拟器会卡死，且只此一台**（已中过一次） | 2026-09-21 全量轮启动后 **~1 分钟即全包 `WRAPPER`**：`hdc` 报 `[Fail][E001005] Device not found or connected`（`hdc list targets` 空、`tconn` 拒连），而 `Emulator -start Pura 90 API24` 进程仍在、`Rs` 状态吃 **474% CPU** 空转 —— **不会自愈，只能重启**。真机 `4VM0125513000074` 因 HMMAC 拒 exec 顶不上来，所以这一台挂了全量就停摆。<br>**缓解**：`runtests.sh` 的续跑正是为此 —— 重启设备后原样再跑一次即可，已 PASS 的自动跳过，不用从头来。**注意 results.tsv 里会出现同一包的多行**（脚本是追加写），分析时按「后写的覆盖先写的」读。建议先把 probe 存基线以便比对漂移。 |
 | **宿主链接器换了，链接器的假设要重验** | §5.4 的教训值得推广：port 为 openharmony 选了 **lld**（`lib.go:1727`），于是 `cmd/link` 里任何**「最终 ELF 长什么样」的假设**都可能不成立。FIPS 只是撞上的那一个 —— `elffips` 假定 RELATIVE 的 addend 已预存进 section 数据，lld 不那样写。**同类可疑点还有 `decodesym.go` 的 `decodetypeGcprogShlibByReloc` 等直接读外部链接产物的地方**（该点 **2026-09-21 已复验并修掉两处缺陷，见 §5.5**），下次升级上游或换 SDK 版本时仍要优先复验。判据：**凡是「链接期算一遍、运行期再核对一遍」的机制（完整性校验、校验和、签名）都要在设备上实测**，链接期不报错不代表对 |

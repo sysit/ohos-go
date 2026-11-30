@@ -81,7 +81,7 @@ native 载体（HAP + Go c-shared `.so` + N-API 胶水）—— 那是另一摊�
   `127.0.0.1:58596` 也塞进了 socks 代理。`GIT_CONFIG_GLOBAL=/dev/null` 与 `no_proxy=127.0.0.1`
   两种改法都实测转绿（后者用 `-count=1` 强制，排除测试缓存）。**与 OHOS 无关。**
 - **后两条同一根因**：**10 个上游跟踪的二进制 testdata 被 `.gitignore` 吞掉**（fork 导入时丢的）。
-  已按上游 blob sha **逐字节校验**补回并 `git add -f`（**未提交**）。复现 + 泛化检查
+  已按上游 blob sha **逐字节校验**补回并 `git add -f`（已入库）。复现 + 泛化检查
   （`comm` 比对上游客 vs 本地 tracked，结果 **0 行缺失**）写进 `docs/go-upgrade-guide.md` **§3.5**。
   顺带纠正了 release notes 已知问题 7 的误诊（原写「上游就没有，要往上游提」）。
 - **一个反向收获**：`go/internal/gcimporter` 原本报 `ok`，其实是因为那 8 个 `.a` 缺席而**静默跳过**版本用例
@@ -347,7 +347,7 @@ link: cannot handle R_AMD64_TLS_GD (sym net.SplitHostPort) when linking internal
 
 | job | 触发 | 干什么 |
 |---|---|---|
-| `host` | 每 push / PR，`ubuntu-24.04` + `macos-14` 双宿主 | `宿主身份` → `make.bash` → 版本串断言带 `-ohos` → 9 个承重包的宿主测试 → misc 包装单元测试 → 交叉编译冒烟 → 打包自检 |
+| `host` | 每 push / PR，`ubuntu-26.04` + `macos-14` 双宿主 | `宿主身份` → `make.bash` → 版本串断言带 `-ohos` → 9 个承重包的宿主测试 → misc 包装单元测试 → 交叉编译冒烟 → 打包自检 |
 | `all-bash` | 仅夜间 schedule / 手动 | 全量 `./all.bash`。太重，不参与 PR 门禁，但它是唯一能证明「基线没坏」的一层 |
 
 **冒烟是双向断言**，这是它的要点：`arm64` 纯 Go **必须成功**（内部链接，不需要 SDK）；
