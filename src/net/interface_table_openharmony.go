@@ -2,12 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cgo && openharmony
+//go:build cgo && !netgo && openharmony
 
 package net
 
 import (
-	"errors"
 	"os"
 	"syscall"
 	"unsafe"
@@ -21,9 +20,8 @@ type ifreq struct {
 func interfaceTable(ifindex int) ([]Interface, error) {
 	// get all internet address
 	var res *_C_struct_ifaddrs
-	gerrno, err := _C_getifaddrs(&res)
-	if gerrno != 0 || err != nil {
-		return nil, os.NewSyscallError("_C_getifaddrs", errors.Join(err, errors.New(_C_gai_strerror(_C_int(gerrno)))))
+	if err := _C_getifaddrs(&res); err != nil {
+		return nil, err
 	}
 
 	defer _C_freeifaddrs(res)
@@ -92,9 +90,8 @@ func interfaceTable(ifindex int) ([]Interface, error) {
 func interfaceAddrTable(ifi *Interface) ([]Addr, error) {
 	// get all internet address
 	var res *_C_struct_ifaddrs
-	gerrno, err := _C_getifaddrs(&res)
-	if gerrno != 0 || err != nil {
-		return nil, os.NewSyscallError("_C_getifaddrs", errors.Join(err, errors.New(_C_gai_strerror(_C_int(gerrno)))))
+	if err := _C_getifaddrs(&res); err != nil {
+		return nil, err
 	}
 
 	defer _C_freeifaddrs(res)
