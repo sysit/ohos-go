@@ -212,6 +212,18 @@ func instrumentInit() {
 	cfg.BuildContext.ToolTags = append(cfg.BuildContext.ToolTags, mode)
 }
 
+// tlsModelFor reports the TLS model the runtime assembly of a
+// -buildmode=c-archive or c-shared build must be compiled with, or "" for
+// the platform default. openharmony's musl loader rejects initial-exec TLS
+// relocations in dlopen'ed libraries, so its runtime assembly needs the
+// general dynamic model. No other target does.
+func tlsModelFor(goos, goarch string) string {
+	if goos == "openharmony" && (goarch == "arm64" || goarch == "amd64") {
+		return "GD"
+	}
+	return ""
+}
+
 func buildModeInit() {
 	gccgo := cfg.BuildToolchainName == "gccgo"
 	var codegenArg string
@@ -241,14 +253,7 @@ func buildModeInit() {
 				// suitable for inclusion in a PIE or
 				// shared library.
 				codegenArg = "-shared"
-				switch cfg.Goarch {
-				case "arm64":
-					tlsModel = "GD"
-				case "amd64":
-					if cfg.Goos == "openharmony" {
-						tlsModel = "GD"
-					}
-				}
+				tlsModel = tlsModelFor(cfg.Goos, cfg.Goarch)
 			}
 		}
 		cfg.ExeSuffix = ".a"
@@ -261,14 +266,7 @@ func buildModeInit() {
 			switch cfg.Goos {
 			case "linux", "android", "freebsd", "openharmony":
 				codegenArg = "-shared"
-				switch cfg.Goarch {
-				case "arm64":
-					tlsModel = "GD"
-				case "amd64":
-					if cfg.Goos == "openharmony" {
-						tlsModel = "GD"
-					}
-				}
+				tlsModel = tlsModelFor(cfg.Goos, cfg.Goarch)
 			case "windows":
 				// Do not add usual .exe suffix to the .dll file.
 				cfg.ExeSuffix = ""

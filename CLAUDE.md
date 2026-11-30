@@ -4,16 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-A fork of the Go toolchain (`golang/go`) that adds **OpenHarmony (OHOS)** as a supported platform. It is a full Go source tree, not a Go module. `VERSION` tracks the upstream release it is based on (currently `go1.27.1-ohos`).
+A fork of the Go toolchain (`golang/go`) that adds **OpenHarmony (OHOS)** as a supported platform. It is a full Go source tree, not a Go module. `VERSION` tracks the upstream release it is based on (currently `go1.27.4-ohos`).
 
 Branches:
-- `main` — the default branch and active OHOS tree (upstream `go1.27.1` + OHOS delta); development happens here (since 2026-09-25)
+- `main` — the default branch and active OHOS tree (upstream `go1.27.4` + OHOS delta); development happens here (since 2026-09-25)
 - `ohos-1.27-base` — the go1.27 development branch; an ancestor of `main` kept as history (v1.27.1-beta1/beta2/ohos were cut from it)
-- `release-branch.go1.26` — the previous code generation (upstream go1.26.5 + OHOS delta, `VERSION` = `go1.26.5`), kept as the source of the authoritative delta. Note the fork's *released* lineage is shorter: before `v1.27.1-*` the only published points are `v1.24.5` (stable) and `v1.26.5-beta1` (prerelease), cut on `star4277/ohos-go` — see "Git remote state" below
+- `release-branch.go1.26` — the previous code generation (upstream go1.26.5 + OHOS delta, `VERSION` = `go1.26.5`), kept as history; the authoritative OHOS delta is `git diff <current upstream tag> main`. Note the fork's *released* lineage is shorter: before `v1.27.1-*` the only published points are `v1.24.5` (stable) and `v1.26.5-beta1` (prerelease), cut on `star4277/ohos-go` — see "Git remote state" below
 
 ## Commands
 
-Everything runs from `src/`. The repo ships a prebuilt host toolchain in `bin/` (`bin/go`, `bin/gofmt`) for the machine it was last built on.
+Everything runs from `src/`. `bin/` (`bin/go`, `bin/gofmt`) is git-ignored and holds the host toolchain for the machine it was last built on; a fresh clone has none until `cd src && ./make.bash`.
 
 ```bash
 # Rebuild the toolchain (3-stage bootstrap; requires Go >= 1.24.6 via GOROOT_BOOTSTRAP or PATH)
@@ -38,7 +38,7 @@ Cross-compiling for OHOS (clang is the default CC for this GOOS; external linkin
 OHOS_SDK=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony
 GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1 \
 CC="$OHOS_SDK/native/llvm/bin/clang --target=aarch64-linux-ohos --sysroot=$OHOS_SDK/native/sysroot -D__MUSL__" \
-./bin/go build -buildmode=c-shared -o out.so .
+cd misc && ../bin/go build -buildmode=c-shared -o /tmp/libadd.so ./openharmony/cshared   # from the repo root
 ```
 
 `CC` **must name the SDK's clang by absolute path.** A bare `clang` resolves to Apple's
@@ -70,12 +70,12 @@ The port's defining trick is a **split identity**:
 The hard part of the port is **musl emulated TLS**, because OHOS c-shared libraries are loaded into a musl process where the Go runtime cannot use the standard TLS model:
 
 - `runtime/os_linux.go` detects musl at init (`libpreinit`, `_cgo_is_musl`, `libmusl`) and captures the C `environ` pointer rather than reading `/proc/self/environ`.
-- `runtime/runtime1.go` (`procEnviron`, `muslEnviron`, `goenvs_musl`, `readNullTerminatedStringsFromFile`) parses argv/env from those pre-captured C pointers. **This path must not allocate** — it runs before `mallocinit` (see pitfall below).
-- `runtime/cgo/callbacks_musl_linux.go` + `gcc_musl_linux.c` + `runtime/tls_arm64.{h,s}` implement TLS descriptors and `__tls_get_addr` via `pthread_key` TSD.
+- `runtime/proc.go` (`getGodebugEarly`'s musl branch) and `runtime/runtime1.go` (`muslEnviron`, `goenvs_musl`, `readNullTerminatedStringsFromFile`) parse argv/env from those pre-captured C pointers. Only the `proc.go` branch runs before `mallocinit` and **must not allocate** (see pitfall below); the `runtime1.go` functions run later from `goenvs()` and may allocate.
+- `runtime/cgo/callbacks_musl_linux.go` + `gcc_musl_linux.c` provide the musl detection (`x_cgo_is_musl`, which checks `<features.h>` first so glibc is not misread as musl) and the C `environ` capture. `runtime/tls_arm64.{h,s}` hold the general-dynamic (TLS descriptor) access macros for the g register.
 - The compiler and linker emit/consume the extra relocations `R_AMD64_TLS_GD` / `R_ARM64_TLS_GD` (`cmd/internal/objabi/reloctype.go`, `cmd/internal/obj/x86/asm6.go`, `cmd/internal/obj/arm64/asm7.go`) and resolve the c-shared entry points in `runtime/rt0_openharmony_amd64.s` / `rt0_openharmony_arm64.s`.
 - `cmd/link/internal/ld/decodesym.go`'s `decodetypeGcprogShlibByReloc` reads GC data out of shared-library type descriptors, which normal Go binaries never need.
 
-Platform registration lives in `src/internal/platform/{zosarch,supported}.go`, `src/cmd/dist/build.go`, and `src/cmd/go/internal/{cfg,work}`. OHOS-specific stdlib replacements: `net/interface_table_openharmony.go` (getifaddrs-based), `time/zoneinfo_openharmony.go` (parses musl's packed `tzdata`), `mime/type_openharmony.go`.
+Platform registration lives in `src/internal/platform/{zosarch,supported}.go`, `src/cmd/dist/build.go`, and `src/cmd/go/internal/{cfg,work}`; `runtime/malloc.go` caps `heapAddrBits` at 39 on `openharmony/arm64` (39-bit VMA devices). OHOS-specific stdlib replacements: `net/interface_table_openharmony.go` (getifaddrs-based, helpers in `cgo_openharmony_cgo.go`), `time/zoneinfo_openharmony.go` (parses musl's packed `tzdata`), `mime/type_openharmony.go`.
 
 ### Pitfall: early-init allocation order
 
@@ -96,7 +96,7 @@ The `.claude/skills/merge-upstream/` skill is the executable summary of that pla
 
 This clone is a **partial clone** (`blob:none` promisor) of the fork. The fork's history descends from `star4277/ohos-go` — the repo where its pre-`v1.27.1` releases were cut (`v1.24.5` stable, `v1.26.5-beta1` prerelease); both of those tags are still ancestors of `main` here, and both `star4277/ohos-go` and the current `sysit/ohos-go` exist as separate repos today (hence the `star4277` references the docs used to carry).
 
-The `upstream` remote points at `https://github.com/golang/go.git` and its tags **are fetched** (381 of them, through `go1.27.1`); `git fetch upstream tag <tag>` is only needed for something newer. Fork tags so far: `v1.24.5`, `v1.26.5-beta1`, `v1.27.1-beta1`, `v1.27.1-beta2`, `v1.27.1-ohos`. The pre-flight section of the merge skill assumes this.
+The `upstream` remote points at `https://github.com/golang/go.git` and its tags **are fetched** (387 of them, through `go1.27.4`); `git fetch upstream tag <tag>` is only needed for something newer. Fork tags so far: `v1.24.5`, `v1.26.5-beta1`, `v1.27.1-beta1`, `v1.27.1-beta2`, `v1.27.1-ohos`, `v1.27.2-ohos-beta1`. The pre-flight section of the merge skill assumes this.
 
 ## Tooling notes
 

@@ -15,15 +15,15 @@ description: Merge a newer upstream Go release tag into the OpenHarmony branch o
 # upstream remote —— 已配好（远端名 upstream → github.com/golang/go）；这行只是幂等保险
 git remote -v | grep -q 'upstream.*golang/go' || git remote add upstream https://github.com/golang/go.git
 
-# 上游 tag —— 本仓库是 blob:none 部分克隆，tag 要抓（当前本地已有 go1.27.0/.1 与 go1.27rc*）
+# 上游 tag —— 本仓库是 blob:none 部分克隆，tag 要抓（当前本地已有 go1.27.0–go1.27.4）
 git tag -l "go1.2*"
 git fetch upstream --tags                 # 全量；重，一般用下面单抓
-git fetch upstream tag go1.27.1           # 取单个 tag（更快）。注意上游主干是 master，不是 main
+git fetch upstream tag <新上游tag>         # 取单个 tag（更快）。注意上游主干是 master，不是 main
 ```
 
 确认三件事再动手：
 
-1. `git rev-parse <旧上游tag>` 能解析（当前的 OHOS 基线 —— **现在是 `go1.27.1`**）
+1. `git rev-parse <旧上游tag>` 能解析（当前的 OHOS 基线 —— **现在是 `go1.27.4`**）
 2. `git rev-parse <新上游tag>` 能解析（目标）
 3. 工作区干净 —— 合并中途夹带未提交改动会让 delta 校验失效
 
@@ -81,7 +81,10 @@ git diff <新上游tag> -- src/internal/platform/zosarch.go   # openharmony 条�
 | 特性 | 位置 |
 |---|---|
 | musl TLS 检测 | `runtime/os_linux.go` — `_cgo_is_musl` / `libmusl` / `libpreinit` |
-| musl 环境变量（**不可分配内存**） | `runtime/runtime1.go` — `procEnviron` / `muslEnviron` / `goenvs_musl` |
+| musl 早期 GODEBUG（**不可分配内存**） | `runtime/proc.go` — `getGodebugEarly` 的 musl 分支（跑在 `mallocinit` 之前） |
+| musl 环境变量 | `runtime/runtime1.go` — `muslEnviron` / `goenvs_musl` / `readNullTerminatedStringsFromFile`（跑在 `mallocinit` 之后，允许分配） |
+| 39 位堆地址 | `runtime/malloc.go` — `heapAddrBits` 对 openharmony/arm64 取 39 |
+| TLS 模型 | `cmd/go/internal/work/init.go` — `tlsModelFor` 只对 openharmony 给 `-tls=GD`；`cmd/asm` 的 `-tls` 旗标与 `test/tls_*.s` |
 | `IsOpenharmony` 常量 | `runtime/extern.go` — `const IsOpenharmony bool = goos.IsOpenharmony == 1`；下面多数行都依赖它 |
 | **split identity 生成器** | `internal/goos/gengoos.go`（openharmony 特例）**及其生成的 `zgoos_*.go`** —— 改生成器、**别改生成物**；丢了它 `runtime.GOOS` 不再镜像成 `linux`，「是不是 Linux」的所有分支全崩 |
 | TLS_GD reloc | `cmd/internal/objabi/reloctype.go` — `R_AMD64_TLS_GD` / `R_ARM64_TLS_GD` |
@@ -109,7 +112,7 @@ git diff <新上游tag> -- src/internal/platform/zosarch.go   # openharmony 条�
   `Flag_shared` 门控的 TLS 分支），默认 buildmode 下任何 `import "C"` 的程序就会在 `init()` 前
   `Signal 11`。**这是回归症状**：2026-09 修好 `DefaultPIE` 之前就是这状态，现在默认 buildmode 已直接可用。
 - c-archive 在 macOS 上必须 `AR=$SDK/native/llvm/bin/llvm-ar`，否则静默产出 96 字节空库。
-- `-race` **不要**开门（TSAN 要 48 位 VMA，设备只有 39 位）；`-asan` 可以，且要配 `pie`。
+- `-race` **不要**开门（TSAN 要 48 位 VMA，设备只有 39 位）；`-asan` 可以（仅 arm64；默认 buildmode 已是 PIE）。
 
 ## 5. 构建
 
@@ -138,7 +141,7 @@ OHOS 行为实测：
 OHOS_SDK=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony
 GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1 \
 CC="$OHOS_SDK/native/llvm/bin/clang --target=aarch64-linux-ohos --sysroot=$OHOS_SDK/native/sysroot -D__MUSL__" \
-../bin/go build -buildmode=c-shared -o out.so .   # cwd = src/
+cd ../misc && ../bin/go build -buildmode=c-shared -o /tmp/libadd.so ./openharmony/cshared   # 从仓库根执行；src/ 下没有可构建的 Go 文件
 ```
 
 **`CC` 必须写 SDK clang 的绝对路径。** 裸 `clang` 会解析到 `/usr/bin/clang`（Apple clang），它不认
