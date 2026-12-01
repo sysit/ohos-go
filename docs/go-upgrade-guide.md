@@ -81,6 +81,10 @@ delta 保存到临时目录（如 `/tmp/ohos-merge/`），每个混合冲突文�
 - `net/url/url.go`、`url_test.go`
 - `runtime/crash_cgo_test.go` 的大部（1.26.5 重构为 race.Enabled 跳过）
 
+> 2026-11-30 对华为 1.26.7 的对账反向验证了这条规则：他们的 delta 从 1.24 的 227 文件降到 154，
+> 其中 `encoding/pem`、`net/url`、`os/exec/lp_*` 正是被上游 subsumed 的条目。
+> **delta 变小通常是对的，变大要能解释。**
+
 ### 3.5 文件存在性校验（`git diff` **看不见**的一种缺失）
 
 `git diff <上游tag>` 只比**两边都跟踪的文件的内容**。它不会告诉你「上游跟踪了、本地根本没这个文件」——
@@ -118,6 +122,45 @@ comm -23 /tmp/up.txt /tmp/local.txt        # 输出必须为空
 
 `comm` 有输出 = 上游有而本地缺，**必须是 0 行**（本地多出来的行是 OHOS 新增文件，属正常 delta）。
 补文件时按上游 blob sha 校验（`git hash-object`），别信「看起来一样」。
+### 3.6 外部树基线定位（`VERSION` 不可信）
+
+对比厂商发布包（没有 `.git`）时，先定内容基线。`VERSION` 只是"他们想叫的名字"：
+2026-11 的 `go1.26.7.ohosv1r1` 写的是 go1.26.7，实际基线是 1.26 分支 2026-08-28 的 `3cc00d9c2b`
+（tag 之后还有 5 个上游提交）。拿 tag 直接 diff，会把 8 个上游漂移文件记成对方的工作。
+
+做法：取「区分力最强」的样本文件（`git diff --name-only <tag> <候选分支tip>`，这些文件在 tag 之后变过），
+在候选窗口里逐提交数匹配数；取**匹配数并列最高、且 `VERSION` 与发布树一致**的最新提交。
+`VERSION` 在每个 release 提交里恰好 bump 一次，所以它能破并列。
+
+```bash
+REF=<发布树> TIP=upstream/release-branch.go1.26 TAG=<发布树 VERSION 指向的 tag>
+: > /tmp/refblobs
+for f in $(git diff --name-only $TAG $TIP); do
+  [ -f "$REF/$f" ] || continue
+  printf '%s %s\n' "$(git hash-object "$REF/$f")" "$f" >> /tmp/refblobs
+done
+refver=$(git hash-object "$REF/VERSION")
+out=$(for c in $(git log --format=%H -n 60 $TIP); do
+  n=0; while read -r h f; do
+    [ "$(git rev-parse -q --verify "$c:$f" 2>/dev/null)" = "$h" ] && n=$((n+1))
+  done < /tmp/refblobs
+  echo "$n $(git rev-parse -q --verify $c:VERSION) $c"
+done)
+max=$(echo "$out" | awk '{print $1}' | sort -rn | head -1)
+echo "$out" | awk -v m="$max" -v v="$refver" '$1==m && $2==v {print $3; exit}'   # → 基线 commit
+```
+
+本次实测输出 `3cc00d9c2b`（`max=77/79`；差的 2 个是对方改了的那两个文件）。
+再 `git log --oneline $TAG..<基线>` 看 tag 之后多出了哪 5 个提交。
+
+定好基线后建 worktree（`git worktree add --detach /tmp/base <commit>`），再 `diff -rq`。
+**先减漂移和同源血统，剩下的才算对方的新工作。**
+
+### 3.7 delta 分类清单（健康度）
+
+每轮升级记一张表，结束时对账：feature / test-adaptation / build / docs 各多少文件、多少行。
+**新出现的文件必须能归入某一类**；归不进去的"顺手改"要么删，要么在提交信息里写理由。
+行数可以因上游重构而变，但**分类构成**不应悄悄变化。当前基线（2026-11-30，go1.27.4）：194 文件 / 12.5k 行。
 
 ---
 
@@ -135,7 +178,7 @@ comm -23 /tmp/up.txt /tmp/local.txt        # 输出必须为空
 | 39 位堆地址 | `runtime/malloc.go` 的 `heapAddrBits`（openharmony/arm64 取 39） |
 | TLS 模型 | `cmd/go/internal/work/init.go` 的 `tlsModelFor`（只对 openharmony 给 `-tls=GD`）；`cmd/asm` 的 `-tls` 旗标与 `test/tls_*.s` |
 | TLS_GD reloc | `objabi/reloctype.go` 的 `R_AMD64_TLS_GD`、`R_ARM64_TLS_GD`（编号靠后追加） |
-| amd64 TLS 描述符 | `cmd/internal/obj/x86/asm6.go`（`ctxt.Tls=="GD" || (isOpenharmony && Flag_shared)`） |
+| amd64 TLS 描述符 | `cmd/internal/obj/x86/asm6.go`（`ctxt.Tls=="GD" \|\| (isOpenharmony && Flag_shared)`） |
 | arm64 TLS_GD | `cmd/internal/obj/arm64/asm7.go`（case 编号需避开上游已占用的号） |
 | openharmony 平台登记 | `internal/platform/zosarch.go`、`supported.go` |
 | **amd64 强制外链** | `internal/platform/supported.go` 的 `MustLinkExternal`（`case "openharmony": if goarch != "arm64"`）**及 `cmd/dist/build.go` 的引导期副本**。两处必须同时保留 —— `cmd/dist/build_test.go` 的 `TestMustLinkExternal` 逐格比对两者，漏一处就红。丢掉它，amd64 的**每次**默认构建都死在 `cannot handle R_AMD64_TLS_GD ... when linking internally`（见 §4.3） |
@@ -146,12 +189,17 @@ comm -23 /tmp/up.txt /tmp/local.txt        # 输出必须为空
 | 其它 stdlib 替换 | `net/interface_table_openharmony.go` / `interface_table_linux.go` / `cgo_unix_cgo.go`（`getifaddrs` 替 netlink）、`time/zoneinfo_openharmony.go`、`mime/type_openharmony.go` |
 | c-shared 入口 | `runtime/rt0_openharmony_amd64.s`、`rt0_openharmony_arm64.s` |
 | 共享库 GC 数据 | `cmd/link/internal/ld/decodesym.go` 的 `decodetypeGcprogShlibByReloc` |
-| 测试标签 | `testing/benchmark.go` 的 goos 打印、`crash_cgo_test.go` 的 openharmony case |
-| 链接器跳过 | `cmd/link/link_test.go`（race detector skip `|| runtime.IsOpenharmony`） |
+| 测试标签 | `testing/benchmark.go` 的 goos 打印。**注意** `crash_cgo_test.go` 的 `case "openharmony/arm64"` 是**死代码**（判断串来自 `runtime.GOOS`，设备上是 `linux/arm64`），不要当特性保留 |
+| 链接器跳过 | `cmd/link/link_test.go`（race detector skip `\|\| runtime.IsOpenharmony`） |
 | 默认 PIE | `internal/platform/supported.go` 的 `DefaultPIE`（`case "android", "ios", "openharmony"`）——去掉它，cgo 可执行文件就会退回 `Signal 11` |
 | ELF 解释器 | `cmd/link/internal/ld/elf.go` 的 `case objabi.Hlinux`（openharmony → 直接用 `LinuxdynldMusl`，**不做宿主探测**） |
 | **`go.env` 的 `GOTOOLCHAIN=local`** | 仓库根的 `go.env`。**这个文件就是 GOROOT 根的文件**（`bin/go` 按自身位置推 GOROOT），所以它逐字就是发布出去的值。上游写的是 `GOTOOLCHAIN=auto` —— 留着它，用户模块里只要有一个依赖声明了更高版本，`go` 就会**去下载官方工具链**（实测会打 `go: downloading go1.28.0`），而官方工具链编不出 `GOOS=openharmony`。合并时这行会被上游盖掉，而且**症状只出现在下游、不在本仓库**，所以必须靠对账 |
 | CI | `.github/workflows/ohos.yml` —— 上游 `golang/go` 没有 workflows，合并不会冲突，**但它守的是这张表本身**（amd64 外链、DefaultPIE、平台登记都被它断言）。丢了它，这张表就退回「只有散文记录」 |
+| API 登记 | `api/go1.22.txt` 的两行 `IsOpenharmony` + `src/cmd/api/main_test.go` 放行 `gitee/` 提案号。**技术债**：上游 `cmd/api` 期待纯数字提案号，放行是本地补丁；升级后必须确认 `go test cmd/api` 仍 PASS，且 `api/go1.22.txt` 未被上游重排（该文件已冻结，但 `cmd/api` 的补丁会随上游改动冲突） |
+| `os/user` 沙箱兜底 | `os/user/cgo_lookup_unix.go` 的 `current()` —— 应用沙箱 uid 不在 `/etc/passwd`，失败时用 uid/gid/`$HOME` 合成 `User`（2026-11-30 **已移植**；`sh` 域实测 `Current()` 正常） |
+| `os.Rename` 尾斜杠语义 | `os/file_unix.go` 的 `rename()` —— OHOS 内核会吞掉尾斜杠而不是 `ENOTDIR`，用 `runtime.IsOpenharmony` 守卫在用户态补回（2026-11-30 **已移植**；模拟器实测 `rename(file/ → g)` 返回 `ENOTDIR`，目录尾斜杠仍成功） |
+| net 的 MAC 来源 | `net/interface_table_openharmony.go` 改读 `getifaddrs` 的 AF_PACKET + NDK 兜底（`cgo_mac_openharmony.go`），配 7 个不变量测试（2026-11-30 **已移植**；`sh` 域按设计 SKIP，应用域验证被 §4.4 的 exec 限制挡住） |
+| 签名 / `PT_TLS` | `cmd/internal/codesign`（设备侧）+ `cmd/go` 的 `GOOHOS_SIGN=1`（宿主侧 jar 自签，`src/cmd/go/internal/work/sign.go`）+ `misc/openharmony/sign.sh`；`ld/elf.go` 的 `PT_TLS.p_offset` 用 `buildcfg.GOOS == "openharmony"` 收窄。**2026-11-30 已落地**：`.codesign` 段 + `PT_TLS filesz=0` + 模拟器可执行；真机待验 |
 
 ### 4.2 能力实测结论（2026-09，go1.27.1）
 
@@ -171,7 +219,7 @@ comm -23 /tmp/up.txt /tmp/local.txt        # 输出必须为空
 | `-msan` | ❌ 不可行 | SDK 里 `libclang_rt.msan*` 为零，且 MSan 要求插桩过的 libc，OHOS musl 不是 → 每个 libc 调用都会假阳性。`MSanSupported` 的 `default: return false` 保持不动 |
 | SVE | ✅ 汇编器可用（需 `GOEXPERIMENT=simd`） | `ZADD Z7.D, Z23.D, Z13.D` 为 `openharmony/arm64` 编出 `04e702ed`，与上游 `arm64sveenc.s` 期望的 `ed02e704` 逐字节相符。硬件执行未验：shell uid 读不了 `/proc/cpuinfo` |
 | x509 系统根 | ✅ **应用域直接可用，不需要任何 env** | 本条原先记的是「❌ 外部进程取不到，正解是 `SSL_CERT_FILE`」—— **那是把 `sh` 域的载体限制当成了平台限制**，与下一行的环回是同一类错误（`sh` 域观测到的 `open /etc/ssl/certs: permission denied` 不能外推到应用域）。2026-09-22 用 `loopbackhap` 夹具在应用域（uid `20020077`）按 Go 的真实读取路径逐环验：`ReadDir("/etc/ssl/certs")` OK（1 条目 `cacert.pem`）→ 该条目 `lstat` **非软链**（否则会被 `readUniqueDirectoryEntries` 丢掉，成空池静默失败）→ `ReadFile` OK（191450 B，真 PEM）→ 同一份字节在宿主 `AppendCertsFromPEM` **125/125**。故 `root.go:199` 返回非空池。**不加 `root_openharmony.go` 这个结论是对的，但理由与当初写的相反：不是「取不到所以用 env」，是「上游 `certDirectories[0] = /etc/ssl/certs` 本来就命中 OHOS 的 bundle 目录」。** 唯一真缺口：`/data/certificates/user_cacerts`（OHOS 用户 CA）应用域 EACCES → **用户自装 CA 取不到**，照抄 Android 那两行无效（问题是权限不是路径），要做得走 OHOS cert framework + cgo，是**真特性不是补丁** |
-| 真机执行 | ⚠️ 受限 | 商用版真机 `4VM0125513000074` 的 shell 域不能 exec `/data/local/tmp` 下的未签名二进制（`Permission denied`）。本轮所有设备侧结论出自模拟器 |
+| 真机执行 | ❌ `sh` 域不能 exec `/data/local/tmp` 里的**任何**文件 | 2026-12-01 在 `4VM0125513000074`（HED-AL00，HarmonyOS 7.0.0.130，API 26）实测：未签名、`GOOHOS_SIGN=1` 宿主自签、以及从 `/system/bin` 复制来的 toybox，**全部 `Permission denied`（rc=126）**；同一 shell 域里 `/system/bin/toybox id` 却能跑。`/data/local/tmp` 的标签是 `u:object_r:data_local_tmp:s0`。⇒ **宿主自签解不开真机 `sh` 域**（三种二进制结果相同；最可能是目录标签的 exec 策略，真机 avc 日志不可读，无法与内核签名校验区分）；真机侧执行只能走 app 域，而 app 域需要绑定 bundle+UDID 的华为 debug profile（见 §4.5） |
 | **应用域环回 bind/listen/accept** | ✅ 可用 | **由 `sh` 域测不出来**。夹具 `misc/openharmony/loopbackhap`（无窗口 UIAbility，`@ohos.net.socket`）以 uid `20020077`（`u:r:app:s0`）跑：A `bind 127.0.0.1:0`、B `bind ::1:0`、C `bind 0.0.0.0:0`、D `listen 127.0.0.1:39321`、E 对自己 `connect` 并**收到入站连接**，五个全 OK。旁证：`com.9bt.transmissionbtm`（uid `20020076`）在同一个模拟器上 bind 了 `0.0.0.0:51413`。故 B 层 17 包环回类 FAIL 是 **`sh` 权限域限制，非 port 缺陷**（详见 `docs/ohos-full-test-plan.md` §5.1 / §5.3 的环回类） |
 | `-exec` 自动执行 | ✅ 可用 | `misc/go_openharmony_exec` 经 `go_<GOOS>_<GOARCH>_exec` 约定被 `go test` 自动发现：`GOOS=openharmony GOARCH=arm64 go test strings` → `ok strings 3.661s`。设备侧回程证据：`GOOS=linux GOARCH=arm64 IsOpenharmony=true`（**split identity 在运行中的设备进程里被观察到**），且故意失败的用例正确回传 `FAIL` + 非零退出码 |
 
@@ -267,6 +315,55 @@ export CC="$OHOS_SDK/native/llvm/bin/clang --target=x86_64-linux-ohos \
 ⇒ **lld 把 TLSDESC 松弛成了 LE**，与 arm64 PIE 已在模拟器上跑通的模型一致；
 而 arm64 的 **c-shared 库保留 1 条 `R_AARCH64_TLSDESC`**（被 dlopen 的库必须走描述符）。
 GD 出现在需要它的地方、LE 出现在安全的地方，**由链接器决定** —— 这正是外部链接不可替代的理由。
+### 4.4 平台事实探针（每轮升级在设备上重跑）
+
+这些是"绿测试盖不住"的 OS 语义差异，来自 2026-11-30 与华为 1.26.7 的对账。
+每条都要一个**会失败的**断言，否则下次合并丢了它也不会有人知道：
+
+| 事实 | 探针 |
+|---|---|
+| `net.Interfaces()` 的 MAC 非空（`SIOCGIFHWADDR` 被内核拒绝） | 应用域/真机跑 `go test -run TestInterfaces net` |
+| 应用沙箱 `user.Current()` 不报错 | 小程序打印 `user.Current()` |
+| `os.Rename("file/", …)` 必须 `ENOTDIR` | 单测 |
+| `SCM_RIGHTS` 在发送进程退出前可达 | `go test -run TestPassFD syscall` |
+| `fallocate` 在设备 FS 返回 EACCES（链接器要容忍） | 设备内链接一次 |
+| `TMPDIR` 在目标域可写 | `mktemp -d` |
+
+（签名/`PT_TLS` 已落地。**2026-12-01 真机实测更正**：商用真机的 `sh` 域拒绝 exec `/data/local/tmp`
+里的**任何**文件（未签名、宿主自签、甚至从 `/system/bin` 复制的 toybox），所以宿主签名**解不开**
+真机 `sh` 域；它只对接受自签的域/构建有意义。另：2026-11-30 模拟器上**应用域 exec 被 SELinux 拒绝**
+（`app_data_file:file execute`，签名与否一样），而真机 app 域被 HAP 签名挡住。两件事都见 §4.5 与
+`docs/ohos-full-test-plan.md` §5.13。）
+
+### 4.5 真机实测事实（2026-12-01，HED-AL00 / HarmonyOS 7.0.0.130）
+
+设备：`4VM0125513000074`，型号 `HED-AL00`，`HarmonyOS 7.0.0.130(C00E130R8P3log)`，API 26，
+`HongMeng Kernel 1.13.0`，UDID `08FFB51B...F61DB91`。
+
+| 事实 | 证据 |
+|---|---|
+| `sh` 域不能 exec `/data/local/tmp` 的任何文件 | 未签名 rc=126；`GOOHOS_SIGN` 自签 rc=126；从 `/system/bin` 复制的 toybox rc=126 —— 三者都是 `Permission denied` |
+| `sh` 域能 exec 系统路径 | `/system/bin/toybox id` → `uid=2000(shell) ... rc=0` |
+| 标签差异 | `/data/local/tmp/hw.signed` = `u:object_r:data_local_tmp:s0`；`/system/bin/toybox` = `u:object_r:toybox_exec:s0` |
+| `sh` 域读不到系统路径 | `/etc/ssl/certs`、`/sys/class/net`、`/proc/net/if_inet6`、`/proc/net/fib_trie` 全部 `Permission denied` |
+| **`SIOCGIFHWADDR` 在 `sh` 域可用** | `toybox ifconfig -a` 列出 `wlan0 ... HWaddr 42:4c:d8:6c:81:f3`，`dummy0`/`ifb*`/`rmnet*` 都有 MAC；模拟器探针进一步确认：`SIOCGIFHWADDR` 成功，`getifaddrs`/netlink 被拒、`SIOCGIFINDEX` 被拒 |
+| app 域载体（HAP 签名） | 未签名 HAP 装不了（`code:9568320 error: no signature file`）；2026-12-01 晚用 DevEco 自动签名为 `com.9bt.ohosloop` 生成 profile（device-ids 含本机 UDID）后，**签名 HAP 安装成功** |
+| **app 域 exec（真机，已装签名 HAP）** | **仍被拒**：进程在 `o:r:debug_hap:s0`，`/system/bin/toybox` 能跑（exit 1: bad uid），但复制到 app 数据目录的同一二进制 `exec → EACCES`；**宿主 `GOOHOS_SIGN` 自签的 Go 探针同样 EACCES**（`mode 100755, access(X_OK) ok, size 4803648`）。⇒ 即使 HAP 用华为 debug profile 签名、二进制也自签，商用真机的 app 数据目录仍不允许 exec；“跑测试二进制”的载体在本机不成立 |
+| app 域环回 / MAC / user | **真机 app 域已用 in-process c-shared 探针直接验证（2026-12-01 晚）**：`uid=20020301`，`net.Interfaces()` 返回 48 个接口、`wlan0` MAC `42:4c:d8:6c:81:f3`（与 `ifconfig` 一致）、`InterfaceAddrs()` 正常、`user.Current()` 兜底生效、`127.0.0.1` 与 `[::1]` 的 listen+dial+read+reply 全 OK（`misc/openharmony/goprobe`）。模拟器同形结果见测试计划 §5.13 |
+
+**含义**：
+
+1. **`GOOHOS_SIGN` 不是真机 `sh` 域的解药**：拒绝发生在"`data_local_tmp` 可执行"这一层，签名改变不了它。
+   签名保留（其他 OHOS 构建/域、app 域、模拟器验证都需要），但**不要**再写成"真机 sh 域直接解药"。
+2. **真机侧没有任何可 exec 任意二进制的域**：`sh` 域拒 `data_local_tmp`，app 域（`o:r:debug_hap:s0`，
+   签名 HAP 已装）拒 app 数据目录。DevEco 自动签名（绑定 `bundleName`+`UDID`）只解决“HAP 装得进去”，
+   不解决 exec。能跑的只有 **in-process 加载的 c-shared 代码**和 `/system/bin` 上的既有二进制。
+3. **MAC 的原始理由被真机证据削弱**：华为 1.26.7 说"内核策略拒绝 `SIOCGIFHWADDR`"，但 `sh` 域
+   `ifconfig` 能读 MAC、模拟器上 ioctl 也成功；真正被拒的是 `getifaddrs`/netlink（`sh` 域）与 `SIOCGIFINDEX`。
+   我们的 `net` 实现在 `sh` 域**枚举**这一步就失败；但**真机 app 域实测通过**：`net.Interfaces()`
+   返回 48 个接口、`wlan0` MAC 与 `ifconfig` 逐字节一致 ⇒ getifaddrs/AF_PACKET 路径在真机 app 域可用。
+4. **17 条环回 FAIL 无法用测试二进制在真机上跑**（exec 拒），但 in-process 探针已证明**真机 app 域的
+   v4/v6 环回 listen/dial 全通** ⇒ 它们确定是 `sh` 域载体限制，不是平台限制。仍按载体限制登记。
 
 ---
 
@@ -296,6 +393,10 @@ Windows 上对应的是 `make.bat`；本仓库当前的开发/验证宿主是 ma
 4. **编辑器/工具写文件的编码**：必须是 UTF-8 无 BOM + LF，否则 gofmt 报奇怪错误。
    （Windows 时代这条的典型触发者是 PowerShell 的 `Out-File`；现在宿主是 macOS，
    注意点变成别让工具链链入 CRLF。）
+5. **`cmd/dist` 的编译环境是官方 bootstrap 工具链**：它看不到树内新增的 API
+   （例如 `runtime.IsOpenharmony`），也不能 import `cmd/internal/*`。要在 dist 里做平台判断，
+   只能用 `uname` 一类外部信号，或在 dist 内复制一个小 helper（华为的 `harmonyos_linux.go`
+   就为此复制了一份 `hostIsHarmonyOS`）。**别把树内新 API 带进 dist。**
 
 ---
 
@@ -584,6 +685,11 @@ done        # 每一行都必须是 0
 $A/bin/go tool dist list | grep openharmony               # 两个目标都在
 # 5. 摘要要真跑一次 -c。相对名的摘要在别的目录里连文件都找不到，会静默地「没验」。
 (cd "$(dirname $F)" && shasum -a 256 -c "$(basename $F).sha256")   # 必须 OK
+# 6. 清单对账：包内容 ⇄ git 树。这条同时抓「多打了」和「丢了非 ASCII 文件名」。
+git -c core.quotePath=false ls-files | LC_ALL=C sort > /tmp/git.txt
+tar tzf $F | sed 's|^[^/]*/||' | LC_ALL=C sort > /tmp/tar.txt
+comm -13 /tmp/tar.txt /tmp/git.txt   # git 有、包没有 —— 必须为空（`Þ*` 那种丢文件就是这样发现的）
+comm -23 /tmp/tar.txt /tmp/git.txt   # 包有、git 没有 —— 只允许 bin/*、pkg/* 这类已知构建产物
 ```
 
 **再解出一棵新树、用它编一个产物**（只跑 `go version` 会漏掉「`pkg/tool` 没打进去」这类缺陷）：
@@ -620,6 +726,13 @@ git diff --name-only
 
 # gofmt（排除 testdata 与 test/ 目录，它们故意不格式化）
 gofmt -l <staged .go files>
+
+# 生成物与本树输入自洽（§3.1 / §5.2）
+(cd src && ../bin/go generate ./internal/goos ./internal/platform)
+git status --porcelain src/internal/goos src/internal/platform     # 必须为空
+
+# openharmony 字面量的可达性（§3.2）
+git grep -n 'openharmony/' -- '*_test.go'                          # 逐条判活/死
 
 # go vet
 go vet cmd/link/internal/ld cmd/link/internal/loader cmd/internal/obj/x86 cmd/internal/obj/arm64 cmd/go/internal/work internal/platform

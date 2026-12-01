@@ -347,7 +347,7 @@ link: cannot handle R_AMD64_TLS_GD (sym net.SplitHostPort) when linking internal
 
 | job | 触发 | 干什么 |
 |---|---|---|
-| `host` | 每 push / PR，`ubuntu-26.04` + `macos-14` 双宿主 | `宿主身份` → `make.bash` → 版本串断言带 `-ohos` → 9 个承重包的宿主测试 → misc 包装单元测试 → 交叉编译冒烟 → 打包自检 |
+| `host` | 每 push / PR，`ubuntu-26.04` + `macos-15` 双宿主（2026-12-01：GitHub 下线 macos-14，`150394bc50` 迁移） | `宿主身份` → `make.bash` → 版本串断言带 `-ohos` → 9 个承重包的宿主测试 → misc 包装单元测试 → 交叉编译冒烟 → 打包自检 |
 | `all-bash` | 仅夜间 schedule / 手动 | 全量 `./all.bash`。太重，不参与 PR 门禁，但它是唯一能证明「基线没坏」的一层 |
 
 **冒烟是双向断言**，这是它的要点：`arm64` 纯 Go **必须成功**（内部链接，不需要 SDK）；

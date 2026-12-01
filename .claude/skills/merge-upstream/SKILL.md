@@ -27,6 +27,12 @@ git fetch upstream tag <新上游tag>         # 取单个 tag（更快）。注�
 2. `git rev-parse <新上游tag>` 能解析（目标）
 3. 工作区干净 —— 合并中途夹带未提交改动会让 delta 校验失效
 
+**合并对象必须是 tag，不是分支 tip。** 分支 tip 会带进未发布的补丁，让 delta 抽取失去唯一基线；
+外部厂商树尤其如此 —— `VERSION` 只是「他们想叫的名字」，**不代表内容基线**
+（2026-11 的 `go1.26.7.ohosv1r1`：VERSION 写 go1.26.7，实际基线是 1.26 分支 2026-08-28 的
+`3cc00d9c2b`，tag 之后还有 5 个提交）。合并完成后校验 `head -1 VERSION` 的 base 与本次 tag 一致
+（只允许 `-ohos` 后缀差异）。对比外部树的方法见 §9。
+
 ## 1. 提取 OHOS delta（最重要的一步）
 
 先固定「OHOS 相对旧上游到底改了什么」，后面所有冲突都以它为唯一依据：
@@ -41,6 +47,10 @@ git diff --stat <旧上游tag> <OHOS-HEAD>          # 记住文件数/行数，�
 ```bash
 git diff <旧上游tag> <OHOS-HEAD> -- <file> > /tmp/ohos-$(echo <file> | tr / _).patch
 ```
+
+同时记下 delta 的**分类清单**：feature / test-adaptation / build / docs 各多少文件、多少行，
+结束时对账（2026-11-30 基线：194 文件 / 12.5k 行，go1.27.4）。新出现的文件必须能归入某一类；
+归不进去的「顺手改」要么删掉，要么在提交信息里写清理由 —— **delta 的每一行都是永久的合并成本**。
 
 ## 2. 合并与冲突分类
 
@@ -76,6 +86,42 @@ git diff <新上游tag> -- src/internal/platform/zosarch.go   # openharmony 条�
 
 某个文件的 diff 为**零** = 上游已原生实现，OHOS hunk 应删除（这是正确结果，不是漏改）。
 
+### 3.1 生成物闸门（`go generate` 后 `git diff` 必须为零）
+
+```bash
+cd src && ../bin/go generate ./internal/goos ./internal/platform   # zgoos_*.go / zosarch.go
+git status --porcelain src/internal/goos src/internal/platform     # 必须为空
+# reloctype.go 改过：stringer 重生成（§5）后，两个新增 reloc 名都要在生成物里
+grep -o 'R_ARM64_TLS_GD\|R_AMD64_TLS_GD' src/cmd/internal/objabi/reloctype_string.go | sort -u | wc -l   # 2
+```
+
+生成器读的是 `cmd/dist/build.go` 的 `cgoEnabled`/`firstClass` 与 `gengoos.go` 的 openharmony 特例：
+**改生成器，别改生成物**。反例：华为 1.26.7 的 `opGen.go` 落后于它自己的 `_gen`
+（`auxSizeAndAlign` 0 处 vs 上游 4 处）——发布前没用本树 generator 重生成。这类不一致不报错，
+只在别处变成静默行为差异。**生成物必须用本树工具链生成；用旧工具链生成会静默丢上游新字段。**
+
+### 3.2 openharmony 字面量的可达性（会骗过 diff 的「假 delta」）
+
+设备上 `runtime.GOOS == "linux"`，所以 `switch platform := runtime.GOOS + "/" + runtime.GOARCH` 里的
+`case "openharmony/arm64"` **永远不可达** —— 它是死代码，不是特性。`crash_cgo_test.go` 有两处
+（华为和我们都一样）。只有三种写法是活的：
+
+1. `runtime.IsOpenharmony`；
+2. 把 `"openharmony"` 作为参数显式传给 `platform.MustLinkExternal` 之类的函数；
+3. script 测试的 `[GOOS:openharmony]`（harness 自己把 `GOOS` 设成 openharmony）。
+
+```bash
+git grep -n 'openharmony/' -- '*_test.go'     # 每一条都要人工判一次可达性
+```
+
+### 3.3 新 hunk 的形状：带守卫，或落新文件
+
+共享文件里的 OHOS hunk 必须能被一个条件收窄（`runtime.IsOpenharmony` / `buildcfg.GOOS == "openharmony"` /
+`GOOS_openharmony`），否则它会改到别的平台。反例：华为 1.26.7 的 `PT_TLS p_offset` 修正对
+**所有 ELF 目标**生效（照搬时必须加 OHOS 守卫）。首选新文件（`*_openharmony.go`、`rt0_*`），
+其次共享文件里的守卫块。**重套后 hunk 散落多处 = 该重构形状的信号**：他们的 `LOAD_TLS_G_R0` 宏
+就是把散落在 `tls_arm64.s` / `asm_arm64.s` / `race_arm64.s` 的改动收成一个条件块的例子。
+
 ## 4. OHOS 特性清单（逐项确认仍在）
 
 | 特性 | 位置 |
@@ -96,8 +142,9 @@ git diff <新上游tag> -- src/internal/platform/zosarch.go   # openharmony 条�
 | goos 映射 | `cmd/go/internal/cfg/cfg.go`、`cmd/dist/build.go` |
 | c-shared 入口 | `runtime/rt0_openharmony_amd64.s`、`rt0_openharmony_arm64.s` |
 | 共享库 GC 数据 | `cmd/link/internal/ld/decodesym.go` — `decodetypeGcprogShlibByReloc` |
-| 测试标签 | `testing/benchmark.go` 的 goos 打印、`crash_cgo_test.go` 的 openharmony case |
+| 测试标签 | `testing/benchmark.go` 的 goos 打印。**注意** `crash_cgo_test.go` 的 `case "openharmony/arm64"` 是死代码（判断串来自 `runtime.GOOS`，设备上是 `linux/arm64`），别当特性保留 |
 | 链接器跳过 | `cmd/link/link_test.go` — `\|\| runtime.IsOpenharmony` |
+| API 登记 | `api/go1.22.txt` 的 `IsOpenharmony` + `cmd/api/main_test.go` 放行 `gitee/` 提案号 —— **技术债**；升级后 `go test cmd/api` 必须仍 PASS |
 | ASan 平台登记 | `internal/platform/supported.go` — `ASanSupported` 的 openharmony case |
 | 默认 PIE | `internal/platform/supported.go` — `DefaultPIE` 的 `"android", "ios", "openharmony"`。丢了它 cgo 可执行文件会 `Signal 11` |
 | ELF 解释器 | `cmd/link/internal/ld/elf.go` — `case objabi.Hlinux` 里的 openharmony 分支，取 `LinuxdynldMusl` 而不是探测宿主。丢了它纯 Go 的 PIE 二进制在设备上 ENOENT |
@@ -113,6 +160,18 @@ git diff <新上游tag> -- src/internal/platform/zosarch.go   # openharmony 条�
   `Signal 11`。**这是回归症状**：2026-09 修好 `DefaultPIE` 之前就是这状态，现在默认 buildmode 已直接可用。
 - c-archive 在 macOS 上必须 `AR=$SDK/native/llvm/bin/llvm-ar`，否则静默产出 96 字节空库。
 - `-race` **不要**开门（TSAN 要 48 位 VMA，设备只有 39 位）；`-asan` 可以（仅 arm64；默认 buildmode 已是 PIE）。
+
+**平台事实探针（每轮升级在设备上重跑，每条都要一个会失败的断言）** —— 这些是绿测试盖不住的
+OS 语义差异，来自 2026-11-30 与华为 1.26.7 的对账（详见 `docs/ohos-1.26.7-review.md`）：
+
+| 事实 | 探针 |
+|---|---|
+| `net.Interfaces()` 的 MAC 非空（`SIOCGIFHWADDR` 被内核拒绝） | 应用域/真机跑 `go test -run TestInterfaces net` |
+| 应用沙箱 `user.Current()` 不报错 | 小程序打印 `user.Current()` |
+| `os.Rename("file/", …)` 必须 `ENOTDIR`（OHOS 内核吞尾斜杠） | 单测 |
+| `SCM_RIGHTS` 在发送进程退出前可达 | `go test -run TestPassFD syscall` |
+| `fallocate` 在设备 FS 返回 EACCES | 设备内链接一次 |
+| `TMPDIR` 在目标域可写 | `mktemp -d` |
 
 ## 5. 构建
 
@@ -162,6 +221,9 @@ clang** —— 所以错的 `CC` 会伪装成「某个包坏了」，而不是�
 | `undefined: goos` | `cmd/go/go_test.go` 的 OHOS `goos` 声明在合并中丢失 → 恢复它 |
 | `.so` 加载即 SIGSEGV | `getGodebugEarly` 被上游移到 `mallocinit` 之前 → musl 路径必须全程不分配内存，改读 `libpreinit` 捕获的 C `environ` |
 | gofmt 报奇怪错误 | 文件被写成了 BOM/CRLF（历史触发者是 Windows 的 PowerShell `>`/`Out-File`；现宿主是 macOS，多为工具链进了 CRLF）→ `git checkout --theirs` 重取，或任何能保证 UTF-8 无 BOM + LF 的方式重写 |
+| 外部树 `VERSION` 与内容对不上 | `VERSION` 不是基线。用 §9 的 blob 反查定基线，别信版本号 |
+| 大范围 `case "openharmony/..."` | 先判可达性（§3.2）；死代码删掉，别当特性保留 |
+| 生成物与输入不一致 | 用本树 `bin/go generate` 重生成（§3.1）；不一致说明用了旧工具链 |
 
 ## 8. 发布
 
@@ -178,3 +240,23 @@ git push origin main
 > `git merge -X ours origin/main` —— 那会把上游已删的旧文件加回来污染树）。`main` 换成正常
 > 历史后这条已作废；仅当将来又出现「无共同历史」的分支时才需要，配方见
 > `docs/go-upgrade-guide.md` §8.2。
+
+## 9. 对比第三方/厂商 OHOS 树（取经，不是合并）
+
+用于「官方发新版本了，看看能吸收什么」。2026-11-30 对 `go1.26.7.ohosv1r1` 走过一遍：
+
+1. **定基线**（外部树无 `.git`，`VERSION` 不可信）：取 `git diff --name-only <tag> <候选分支tip>` 的样本文件，
+   在候选窗口里逐提交数「文件内容匹配数」，取**匹配数并列最高、且 `VERSION` 与发布树一致**的最新提交
+   （VERSION 每个 release 恰好 bump 一次，用来破并列）。命令见 guide §3.6。
+   本次 = `3cc00d9c2b`（tag 之后 5 个提交，实测 max=77/79）。
+2. **建基线 worktree**：`git worktree add --detach /tmp/base <commit>`；`diff -rq /tmp/base <ref>` 得文件表。
+3. **滤漂移**：与 `<tag>` diff 后，内容等于基线 commit 的文件都是上游漂移，不计对方功劳（本次 8 个）。
+4. **逐文件对账**：`git show HEAD:<f> | diff - <ref>/<f>`，分四类：逐字节相同 / 不同 / 我们没有 / 对方删除
+   （本次 70 / 76 / 6 / 2）。
+5. **只深读「我们没有」和「不同」里的语义差异**，每条落到 `file:line`；测试文件单独过一遍，
+   区分「修」与「跳」，并与我们的 FAIL 台账交叉。
+6. **写评审**：`docs/ohos-<version>-review.md`，附可复现命令与「未能核实」清单。
+
+**先想到这些坑**：发布包可能丢非 ASCII 文件名（`Þ*` 被删）、带 IDE 配置（`.idea/`）、生成物陈旧（`opGen.go`）、
+`VERSION` 与基线不符。**"他们树里有"不等于"他们做的"** —— 先减同源血统（我们的 1.24 起点就是他们的 1.24 树）
+和上游漂移，剩下的才算新工作。

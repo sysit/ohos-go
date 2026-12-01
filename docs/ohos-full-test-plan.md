@@ -536,11 +536,17 @@ C 层把它暴露成 `test/typeparam/issue50109.go`：`.out` 是 17 字节的无
 | `fixedbugs/issue10607.go` | `BUG: linkmode=external exit status 1` | 需 cgo 外部链接，而设备侧 `go build` 没有 cgo（§5.6 新增类 1 的同源） |
 | `fixedbugs/issue46234.go` | `fork/exec ./a.exe: exec format error` | `buildrun` 在**宿主**上执行产物、未过包装 → 宿主跑不了 aarch64 |
 | `fixedbugs/issue21317.go` | `failed to match "7:9: declared and not used: n"` | errorcheck 期望不匹配，**尚需单独看**（本轮未定性） |
-| `nilptr.go` | `panic: dummy too far out` | 运行时信号测试（`run` action），设备上的崩溃行为与预期不符 |
+| `nilptr.go` | `panic: dummy too far out` | **2026-12-01 已定性并排除**：`DefaultPIE` 把二进制装到高位（实测 `&dummy=0x55762a5ea0`），256MB 自检恒假；`805a126816` 已给该文件加 `!openharmony`（与 darwin/arm64 同先例） |
 | `nul1.go` | `string not terminated` | `hdc shell` 回程在 NUL 处截断（§4.2 已知限制）；用例本身就是要造 NUL 源码 |
 
 **结论：C 层 132 条 FAIL 里没有一条指向新的 port 缺陷**（两条真缺陷见 §5.7.2，已修）。
-`issue21317.go` 与 `nilptr.go` 两条尚未定性到底，是下一轮要先看的两条。
+`nilptr.go` 已于 2026-12-01 定性并排除（见上表）；`issue21317.go` 仍未定性，是下一轮要先看的一条。
+
+> **2026-12-01 晚补注（main 进了一个 fix 提交，影响本节的期望值，不影响定性）**：
+> `805a126816` 给 `test/nilptr.go` 加了 `!openharmony`（理由：DefaultPIE 高位加载使 256MB 自检恒假，
+> 与 darwin/arm64 同先例）。该文件不再被 C 层收集，所以 **OHOS 上的 C 层期望值变为
+> `2738 RUN / 131 FAIL`（7 条 → 6 条待解释）**；§5.10–§5.12 的 `2739 / 132` 是 2026-09 两轮的历史实测值，
+> 不要拿它们当当前期望。**§5.7 的 125 + 7 里，125 条那个链接器载体限制与其余 6 条的定性不变。**
 
 #### 5.7.4 覆盖率的教训（和 §5.6 同一条，但方向相反）
 
@@ -829,6 +835,119 @@ error: OHOS_SDK 里没有 clang: /nonexistent/native/llvm/bin/clang
 > 另一轮独立跑出的名单逐行相同**（错读的脚本不可能复现出同一个集合）。
 > 结论是这轮结果可用，但**规矩要立起来：跑着的驱动不碰，要改就等它结束或改完重跑。**
 
+### 5.13 应用域执行载体实测（2026-11-30）：传输通、exec 被策略拒绝
+
+B 层 22 个 FAIL 里 17 个是环回类，已证是 `sh` 域限制（§5.3）。这一节是"换执行域"的实测：
+把测试二进制送进**应用进程**（`uid=20020077`，`o:r:debug_hap:s0`）去跑，看能不能消掉那 17 条。
+
+> **本节结论（先看这里）**：应用域 **exec 在模拟器与商用真机（含签名 HAP、自签二进制）上都被策略拒绝**，
+> 所以“把测试二进制送进 app 域跑”不可行；但 **in-process 加载 c-shared 可行**，已用它验证真机的
+> `net.Interfaces()`（含 wlan0 MAC）、`user.Current()` 兜底、`127.0.0.1`/`[::1]` 环回。
+> 17 条环回 FAIL 确定为 `sh` 域载体限制，不是平台缺陷。
+
+**载体**（`misc/openharmony/loopbackhap/` 新增 `AppRunAbility` + `entry/src/main/cpp/apprun.cpp`，
+宿主工具 `misc/openharmony/apprun`）：
+
+- `libapprun.so` 是 NAPI 模块；`AppRunAbility` 从 `aa start --ps` 取参数后调 `apprun.run(...)`；
+- 宿主先 `aa start`，然后等应用连回来（默认连宿主的 `10.0.2.2:P`，模拟器 NAT 地址；真机用 `--rport`）；
+- 应用侧收 **argv 帧 + ELF 帧**（各 8 字节大端长度前缀），写到
+  `/data/storage/el2/base/haps/entry/files/apprun/<name>`，`chmod 0755`，`fork/exec`，
+  stdout/stderr 接回 socket，最后发 `\x00APPEXIT:<code>\n`。
+
+**结果（HarmonyOS 7.0 模拟器 `127.0.0.1:5555`）**：
+
+| 观测 | 值 |
+|---|---|
+| 应用进程身份 | `uid=20020077`，`/proc/self/attr/current` = `o:r:debug_hap:s0` |
+| 二进制落地 | `mode=100755`，`access(X_OK)=ok` |
+| `execv(应用数据里的测试二进制)` | **EACCES**（未签名与宿主侧自签名**一样**） |
+| `execv(/system/bin/toybox)` | **成功**（`id: bad uid 20020077`，toybox 不认识该 uid，但 exec 过了） |
+| 把 toybox **复制**到应用数据再 exec | **EACCES** |
+| `stat /bin/sh`、`/system/bin/sh` | 对 app 域 **EACCES**（连 stat 都不行） |
+
+⇒ **不是"应用域不能 exec"，是"应用数据目录里的文件不能 exec"**：`app_data_file:file execute`
+在 `debug_hap` 域被拒绝（SELinux），签名不改变这一点；`/system/bin/toybox` 能跑说明 exec 通道本身是通的。
+
+**对 17 条环回 FAIL 的含义**：**换执行域这条路在模拟器上走不通**。要真正消掉它们，只有三种可能：
+
+1. **商用真机的策略不同**（华为 1.26.7 的 `codesign` 注释暗示签名后可在应用沙箱执行；
+   但至少"模拟器 + debug HAP + 宿主 jar 自签名"这一组合不成立）。真机 `4VM0125513000074` 不在线，未验；
+2. **系统应用 / 预置应用**（`system_app` 域）可能有 `app_data_file:file execute`，那是另一条发布路径；
+3. **不换域**：接受这 17 条是 `sh` 域载体限制（现状）。
+
+**副产物**：`misc/openharmony/apprun` 把"应用域里能不能做某件事"从"写一个 HAP 探针等 hilog"
+变成"一条命令跑一个二进制"；真机到手时用它跑 `-system-sh` 诊断，10 秒内可复现本节这张表。
+
+**真机复测（2026-12-01，`4VM0125513000074` / HED-AL00 / HarmonyOS 7.0.0.130(C00E130R8P3log) / API 26）**：
+
+- `sh` 域不能 exec `/data/local/tmp` 里的**任何**文件：未签名（rc=126）、`GOOHOS_SIGN` 自签（rc=126）、
+  从 `/system/bin` 复制的 toybox（rc=126），三者都是 `Permission denied`；同一 shell 域里
+  `/system/bin/toybox id` 却能跑。`/data/local/tmp` 的标签是 `u:object_r:data_local_tmp:s0`。
+  ⇒ **宿主自签解不开真机 `sh` 域**（三种二进制结果相同；最可能的机制是 `data_local_tmp` 目录标签的
+  exec 策略——真机 avc 日志不可读，无法与内核签名校验区分）。`docs/ohos-1.26.7-review.md` §3.1
+  路线 A 的"真机解药"说法不成立。
+- app 域载体被 HAP 签名挡住：`hdc install` → `code:9568320 error: no signature file`。本机已有华为
+  debug profile（`com.9bt.v2rayHM` / `com.9bt.transmissionbtm` / `com.9bt.transmission` /
+  `com.transmissionhm.app`，device-id 含本机 UDID），但没有 `com.9bt.ohosloop` 的 —— 需要为其在
+  DevEco 里"自动生成签名"后才能装。
+- `sh` 域读不到 `/etc/ssl/certs`、`/sys/class/net`、`/proc/net/if_inet6`、`/proc/net/fib_trie`。
+- **`SIOCGIFHWADDR` 在 `sh` 域可用**：`toybox ifconfig -a` 列出 `wlan0 ... HWaddr 42:4c:d8:6c:81:f3`；
+  模拟器探针进一步确认 `SIOCGIFHWADDR` 成功、`getifaddrs`/netlink 被拒、`SIOCGIFINDEX` 被拒。
+  ⇒ `net` 的 getifaddrs 枚举在真机 `sh` 域仍失败（MAC 修复用不上），但华为"内核拒绝 SIOCGIFHWADDR"
+  的理由不成立。
+- 结论：**真机上的设备侧验证（B 层、MAC、app 域 exec/环回）在拿到 `com.9bt.ohosloop` 的
+  debug profile 之前无法进行**；17 条环回 FAIL 仍按 `sh` 域限制登记。
+  （**该阻塞已于 2026-12-01 晚解除，结果见本节末尾。**）
+
+**改用 in-process 载体（2026-12-01，模拟器 app 域）：exec 被拒，但 Go 代码可以“装进去”**
+
+exec 只是**启动二进制**的一种方式；把 Go 代码编成 **c-shared `.so`**、随 HAP 打进 `libs/arm64-v8a/`、
+由 NAPI 在应用进程里 `dlopen`，就能在 app 域跑任意 Go 平台代码。已落地：
+
+- `misc/openharmony/goprobe/`：`//export GoProbe`，报告 uid、`net.Interfaces()`、`net.InterfaceAddrs()`、
+  `user.Current()`、`os.TempDir()`，并做一次 `127.0.0.1` / `[::1]` 的 **listen+dial+accept+读写**；
+- `loopbackhap`：`entry/libs/arm64-v8a/libgoprobe.so` + `AppRunAbility` 的 `--ps goprobe 1` 分支
+  （经 NAPI `dlopen("libgoprobe.so")` 调用，JSON 分块打 hilog）。
+
+模拟器（`127.0.0.1:5555`）实测输出（节选）：
+
+```json
+{"uid":20020077,
+ "interfaces":[{"name":"lo","index":1,"mtu":65536,"mac":""},
+               {"name":"eth0","index":2,"mtu":1500,"mac":"52:54:00:12:34:56"},
+               {"name":"wlan0","index":5,"mtu":1500,"mac":"52:54:00:12:34:57"}, "..."],
+ "addrs":["127.0.0.1/8","10.0.2.15/24","::1/128", "..."],
+ "user":"20020077/20020077//storage/Users/currentUser",
+ "tempDir":"/data/storage/el2/base/cache",
+ "loopback4":"listen OK 127.0.0.1:40389; dial OK; read ping; reply pong",
+ "loopback6":"listen OK [::1]:37221; dial OK; read ping; reply pong"}
+```
+
+⇒ 在 app 域里：**`net.Interfaces()`（含 MAC）、`InterfaceAddrs()`、`user.Current()` 兜底、
+环回 v4/v6 的 listen/dial/accept 全部工作**。这同时验证了我们 2026-11-30 落地的
+net MAC 与 os/user 改动，并把"17 条环回 FAIL 是 `sh` 域载体限制"从 HAP 夹具的旁证升级成
+**Go 代码在同一应用进程里的直接证据**。
+
+**边界**：in-process 载体只能验证"平台能力 + 我们自己的库"，**跑不了 `go test` 的测试二进制**
+（测试驱动需要 exec）。所以 17 条 FAIL 仍然存在（除非在 app 域里用其它方式重建测试驱动）；
+真机上的 in-process 验证也还需要一个签好名的 HAP。
+
+**2026-12-01 晚（签名 HAP 装上后）的最终结论**：
+
+1. DevEco 自动签名给 `com.9bt.ohosloop` 生成了绑定本机 UDID 的 debug profile；
+   `entry-default-signed.hap` 在真机上 `install bundle successfully`。
+2. **app 域 exec 仍被拒**：`apprun -rport -system-sh` 显示进程在 `o:r:debug_hap:s0`，
+   `/system/bin/toybox` 能跑（exit 1: bad uid 20020301），但复制到 app 数据目录的同一二进制
+   `exec → EACCES`；**宿主 `GOOHOS_SIGN` 自签的 Go 探针同样 EACCES**（mode 100755、`access(X_OK)` ok）。
+   ⇒ 即使 HAP 用华为 debug profile 正确签名、二进制也自签，商用真机的 app 数据目录也不允许 exec；
+   “跑测试二进制”的载体在本机不成立（B/C 级测试无法在真机上执行）。
+3. **in-process 探针在真机 app 域全绿**：`uid=20020301`；`net.Interfaces()` 48 个接口，
+   `wlan0` MAC `42:4c:d8:6c:81:f3`（与 `ifconfig` 一致）；`InterfaceAddrs()` 正常；
+   `user.Current()` 兜底；`127.0.0.1` 与 `[::1]` 的 listen+dial+read+reply 全 OK。
+   ⇒ MAC / os/user / 环回三项**在真机上验证通过**；17 条环回 FAIL 的定性从“模拟器证据”升级为
+   “真机 Go 代码级证据”。
+4. 真机上能做的验证到此为止：**in-process 平台能力可测，测试二进制不可执行**。
+
 ---
 
 ## 6. 耗时估算（为什么必须分批）
@@ -943,7 +1062,7 @@ C 层快到**可以整轮重跑**（这也是 §5.10 那句「每次发版多花
 | 风险 | 说明 |
 |---|---|
 | ~~harness 缺陷淹没真信号~~（**已闭环**） | 原风险：包装缺「建工作目录 + 推源文件树 + 下发 env」，会让 cwd/testdata/env 三类测试成片 FAIL。三项**均已补掉并实测兑现**：cwd/testdata 见 §7 阶段 0.4，GOROOT 整树镜像 + 设备原生 `go` + env 白名单见 **§5.6（36 FAIL → 23 FAIL）**。**残留（2026-09-22 已全部收口）**：`SSL_CERT_FILE` 已能下发；而 `crypto/x509` 与「环回 TCP listen 被禁」两类**都已在应用域用 HAP 夹具证伪** —— 前者应用域读得到系统根（无需 env），后者应用域 bind/listen/accept 全通。**两者原先记的「设备权限」都是 `sh` 域的载体限制，不是平台限制。** 见 §5.3 收口段与 release notes 已知问题 2。 |
-| **旧工具链污染测量**（已中过一次） | `~/go1.27.1-ohos` 早于 `2417e0834a9`，本轮第一遍测量全部作废重跑。**跑之前先核对工具链出处**（`git show HEAD:src/internal/platform/supported.go | grep -A2 'func DefaultPIE'` 应含 `openharmony`），别信目录名里的版本号。 |
+| **旧工具链污染测量**（已中过一次） | `~/go1.27.1-ohos` 早于 `2417e0834a9`，本轮第一遍测量全部作废重跑。**跑之前先核对工具链出处**（`git show HEAD:src/internal/platform/supported.go \| grep -A2 'func DefaultPIE'` 应含 `openharmony`），别信目录名里的版本号。 |
 | **下游拿到过期工具链** | `~/go1.27.1-ohos` 就是 v2rayHM 的 `OHOS_GO_ROOT`，它已在 2026-09-23 刷新（刷新前缺 PIE 修复与 FIPS 修复，旧树构建于 `2417e0834a9` 之前 —— 该提交是 09-19 21:24，FIPS 那个更晚）。**2026-09-22 做了 A/B 实测来界定波及面**（同一个 `cgomin`/`cshared` 夹具，只换工具链，都在模拟器上跑）：<br>• **c-shared `.so`（v2rayHM 实际产出的形态）：过期树产物 `Add(40,2)=42` / exit 0 —— 不受影响。** c-shared 走外部链接（clang 按 `--target` 自选 loader）且 `Flag_shared` → TLS 走 GD；`.so` 本身也没有 `PT_INTERP`（实测两者都是 0 段）。<br>• **cgo 可执行文件：过期树产物 `Signal 11` / exit 139，仓库树 `main reached` / exit 0 —— 确实坏。**<br>所以**别笼统说「下游会 Signal 11」** —— 受影响的是**可执行文件**（`go test` 二进制也是这一类），而 v2rayHM 编的是 `.so`。仍建议刷新那棵树（配方见 `docs/go-upgrade-guide.md` §6.7），但**不是**「一放出去就有人踩」的阻断项。 |
 | 假通过 | 已发生过一次（`480afb8fc47`）。任何「结果解析」路径都要有回归测试，新脚本复用 `newExitFilter` 而不是自己拼 |
 | **模拟器会卡死，且只此一台**（已中过一次） | 2026-09-21 全量轮启动后 **~1 分钟即全包 `WRAPPER`**：`hdc` 报 `[Fail][E001005] Device not found or connected`（`hdc list targets` 空、`tconn` 拒连），而 `Emulator -start Pura 90 API24` 进程仍在、`Rs` 状态吃 **474% CPU** 空转 —— **不会自愈，只能重启**。真机 `4VM0125513000074` 因 HMMAC 拒 exec 顶不上来，所以这一台挂了全量就停摆。<br>**缓解**：`runtests.sh` 的续跑正是为此 —— 重启设备后原样再跑一次即可，已 PASS 的自动跳过，不用从头来。**注意 results.tsv 里会出现同一包的多行**（脚本是追加写），分析时按「后写的覆盖先写的」读。建议先把 probe 存基线以便比对漂移。 |

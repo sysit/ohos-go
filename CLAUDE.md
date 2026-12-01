@@ -57,6 +57,23 @@ wrapper's known gaps around working directory and testdata) is covered in
 CGO_ENABLED=1 ./bin/go test <pkg>`, with `$GOROOT/bin` on `PATH` so the
 `go_openharmony_<arch>_exec` wrapper is found.
 
+Host-side code signing (`GOOHOS_SIGN=1`):
+set `GOOHOS_SIGN=1` and, if the SDK is not at the DevEco default, `GOOHOS_SIGN_JAR`; the `go`
+command then self-signs the linked output with `toolchains/lib/binary-sign-tool.jar` after
+`updateBuildID` (see `src/cmd/go/internal/work/sign.go`). `misc/openharmony/sign.sh` signs a
+single file, and `runtests.sh --sign` turns it on for a test sweep. Signing only works because
+`cmd/link/internal/ld/elf.go` gives `PT_TLS` a non-zero `p_offset` on openharmony: without it
+`binary-sign-tool` overwrites the TLS program header and the binary dies with SIGSEGV at startup.
+The same signing pipeline exists device-side (`src/cmd/internal/codesign`).
+
+**Signing does not unlock a commercial device's `sh` domain.** On `4VM0125513000074` (HED-AL00,
+HarmonyOS 7.0.0.130, API 26) the `sh` domain refuses to exec *any* file under `/data/local/tmp` —
+unsigned, host-signed, and even a copy of `/system/bin/toybox` all fail with `Permission denied`
+(rc=126), because the directory is labelled `u:object_r:data_local_tmp:s0`. Executing on such a
+device requires the app domain, and installing a HAP there requires a Huawei debug profile bound to
+the bundleName and device UDID (the emulator accepts unsigned debug HAPs). Details:
+`docs/go-upgrade-guide.md` §4.5.
+
 ## Architecture: the OpenHarmony port
 
 The port's defining trick is a **split identity**:
@@ -80,6 +97,30 @@ Platform registration lives in `src/internal/platform/{zosarch,supported}.go`, `
 ### Pitfall: early-init allocation order
 
 Upstream moved `getGodebugEarly()` to run *before* `mallocinit()`. The OHOS musl hunk originally read `/proc/self/environ` with `append`/`make`/`gostring`, which crashes with a nil dereference at `.so` load. The current implementation scans the C `environ` pointer captured by `libpreinit` and never allocates. Logged as commit `ce51b2141c`. **Any change to the early GODEBUG/environ path must stay allocation-free.**
+
+### Pitfall: app-domain exec is denied by SELinux
+
+An OpenHarmony application process cannot `exec` a file it created in its own data directory:
+on HarmonyOS 7.0 the `debug_hap` domain rejects `app_data_file:file execute` with EACCES even for
+a binary that is mode 0755 and host-self-signed (a copy of `/system/bin/toybox` fails the same way,
+while running it from `/system/bin` succeeds). The app-domain test carrier built to work around the
+`sh`-domain loopback restrictions therefore cannot run test binaries; see
+`docs/ohos-full-test-plan.md` §5.13 and `misc/openharmony/loopbackhap` (AppRunAbility + `apprun`).
+Do not assume "run the tests in the app sandbox" is available. A commercial device additionally
+requires a signed HAP (DevEco automatic signing is a per-bundle, account-backed step; the unsigned
+HAP fails with `error: no signature file`), **but signing does not fix the exec denial**: on
+HED-AL00 with a properly signed debug HAP the process runs in `o:r:debug_hap:s0`, yet exec of a
+binary in the app's data directory still fails with EACCES — both for a copied system binary and
+for a `GOOHOS_SIGN`-signed Go binary (the same binary runs fine from `/system/bin`). Verified
+2026-12-01.
+
+There is a working in-process variant: build the Go code as a c-shared library, package it under
+`entry/libs/arm64-v8a/`, and `dlopen` it from the HAP's NAPI module (`misc/openharmony/goprobe`,
+started with `aa start ... --ps goprobe 1`). On the emulator **and on the real device** it reports working
+`net.Interfaces()` (with MACs), `InterfaceAddrs()`, `user.Current()` fallback, and `127.0.0.1` /
+`[::1]` listen+dial+accept (real device: 48 interfaces, wlan0 MAC matching ifconfig). It cannot run
+`go test` binaries (those need exec), but it is the only way to verify platform code inside the app
+domain.
 
 ## Upstream merges
 
