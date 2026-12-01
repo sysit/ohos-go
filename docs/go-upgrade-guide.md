@@ -457,9 +457,18 @@ rsync -a --delete \
   --exclude '.git/' --exclude '/bin/' --exclude '/pkg/' \
   --exclude 'src/cmd/dist/dist' --exclude '.DS_Store' \
   --exclude '.claude/' --exclude 'CLAUDE.md' --exclude 'resume.sh' \
+  --exclude '.ai-review/' \
   --exclude 'ohos-test-results*' \
   --exclude 'misc/openharmony/loopbackhap/.hvigor/' \
+  --exclude 'misc/openharmony/loopbackhap/.idea/' \
+  --exclude 'misc/openharmony/loopbackhap/entry/.cxx/' \
   --exclude 'misc/openharmony/loopbackhap/entry/build/' \
+  --exclude 'misc/openharmony/loopbackhap/oh_modules/' \
+  --exclude 'misc/openharmony/loopbackhap/entry/oh_modules/' \
+  --exclude 'misc/openharmony/loopbackhap/entry/libs/' \
+  --exclude 'misc/openharmony/loopbackhap/entry/oh-package-lock.json5' \
+  --exclude 'misc/openharmony/loopbackhap/.clang-tidy' \
+  --exclude 'misc/openharmony/loopbackhap/.clangd' \
   --exclude 'misc/openharmony/loopbackhap/local.properties' \
   ./ ~/go1.27.1-ohos/
 cd ~/go1.27.1-ohos && rm -rf bin pkg
@@ -483,10 +492,19 @@ cp ../bin/go_openharmony_arm64_exec ../bin/go_openharmony_amd64_exec
   > —— `'pkg/'` 得 0，`'/pkg/'` 得 16。
 - **`ohos-test-results*`**：全量测试的落盘目录。它不是源码，`--delete` 会顺手删掉，
   所以显式豁免（rsync 的 `--delete` 不会删被排除的路径）。
-- **`loopbackhap/.hvigor/`、`loopbackhap/entry/build/`、`loopbackhap/local.properties`**：
-  DevEco 自己的文件。在仓库里由夹具的 `.gitignore` 挡着，但 **rsync 不读 `.gitignore`**，
+- **`loopbackhap/.hvigor/`、`loopbackhap/entry/build/`、`loopbackhap/local.properties`、
+  `loopbackhap/.idea/`、`loopbackhap/entry/.cxx/`、`loopbackhap/.clang-tidy`、`loopbackhap/.clangd`、
+  `loopbackhap/{,entry/}oh_modules/`、`loopbackhap/entry/libs/`、`loopbackhap/entry/oh-package-lock.json5`**：
+  DevEco / ohpm / cmake 自己的文件（2026-12-01 打 v1.27.4-beta1 包时实测：漏排的 `.idea/`、`.cxx/`、
+  `entry/libs/libgoprobe.so` 等共 55 个文件进了首版 tar，靠验收第 6 条清单对账抓回来）。
+  在仓库里由夹具的 `.gitignore` 挡着，但 **rsync 不读 `.gitignore`**，
   不排就会被拷进发布树。`local.properties` 里是**打包机器上 DevEco SDK 的绝对路径**
   （一行 `sdk.dir=/Applications/...`），对别人既没用又碍事。
+  **`entry/libs/` 里的 `libgoprobe.so` 是载体测试的构建产物**（谁最后跑过夹具谁留下），
+  体积 ~6 MB。
+- **`.ai-review/`**：本仓库的 review 工作目录（gitignored），**里面带内网 IP** ——
+  `effective-config.env`、`codex-review.log` 等，进了发布树就是对外泄漏。同上：`.gitignore`
+  挡仓库不挡 rsync。2026-12-01 实测首版 tar 漏了它，同批修正。
   > **`--exclude` 只挡「拷进去」，不挡「已经在那儿」。** `--delete` 默认不清被排除的路径
   > （排除项是受保护的），所以上一次同步漏进去的那份**会变成钉子户**：2026-09-23 实测，
   > 排除项加好之后 `local.properties` 照样在装好的树里，得手工 `rm` 一次。
@@ -603,11 +621,26 @@ cd ~ && tar czf /tmp/go1.27.1-ohos-beta2-darwin-arm64.tar.gz \
   --exclude='go1.27.1-ohos/ohos-test-results*' \
   --exclude='go1.27.1-ohos/bin/openharmony_*' \
   --exclude='go1.27.1-ohos/pkg/tool/openharmony_*' \
+  --exclude='go1.27.1-ohos/.ai-review' \
+  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/.idea' \
+  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/entry/.cxx' \
+  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/.clang-tidy' \
+  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/.clangd' \
+  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/oh_modules' \
+  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/entry/oh_modules' \
+  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/entry/libs' \
+  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/entry/oh-package-lock.json5' \
   --exclude='.DS_Store' \
   go1.27.1-ohos
 (cd /tmp && shasum -a 256 go1.27.1-ohos-beta2-darwin-arm64.tar.gz \
   | tee go1.27.1-ohos-beta2-darwin-arm64.tar.gz.sha256)
 ```
+
+> **树要干净到什么程度才轮到 tar 的排除项**：§6.7 的 rsync 排除表是第一道闸，
+> tar 的 `--exclude` 是第二道（防的是「树被别的过程塞了东西」）。两道都要有 ——
+> 2026-12-01 的首版 tar 就是在第一道漏了之后第二道也没有、靠验收第 6 条才抓回来的。
+> 另外清树要在打 tar **之前**手工做过一次（`rm -rf` 那几个目录）：
+> rsync 的 `--delete` 不会删已排除路径，tar 排除只挡「进包」，树里照样留着。
 
 > **摘要必须在包的目录里用「相对文件名」生成**（2026-09-23 实测踩到）：写绝对路径的话
 > `.sha256` 里存的是 `/tmp/...` 或 `/opt/...`，而 release notes 让用户跑的是
@@ -639,9 +672,18 @@ cd ~ && tar czf /tmp/go1.27.1-ohos-beta2-darwin-arm64.tar.gz \
 cd /root/ohos-go && tar czf /opt/go1.27.1-ohos-beta2-linux-amd64.tar.gz \
   --transform='s,^\.$,go1.27.1-ohos,' --transform='s,^\./,go1.27.1-ohos/,' \
   --exclude='./.git' --exclude='./.claude' --exclude='./CLAUDE.md' --exclude='./resume.sh' \
+  --exclude='./.ai-review' \
   --exclude='./ohos-test-results*' --exclude='.DS_Store' \
   --exclude='./bin/openharmony_*' --exclude='./pkg/tool/openharmony_*' \
   --exclude='./misc/openharmony/loopbackhap/.hvigor' \
+  --exclude='./misc/openharmony/loopbackhap/.idea' \
+  --exclude='./misc/openharmony/loopbackhap/entry/.cxx' \
+  --exclude='./misc/openharmony/loopbackhap/.clang-tidy' \
+  --exclude='./misc/openharmony/loopbackhap/.clangd' \
+  --exclude='./misc/openharmony/loopbackhap/oh_modules' \
+  --exclude='./misc/openharmony/loopbackhap/entry/oh_modules' \
+  --exclude='./misc/openharmony/loopbackhap/entry/libs' \
+  --exclude='./misc/openharmony/loopbackhap/entry/oh-package-lock.json5' \
   --exclude='./misc/openharmony/loopbackhap/entry/build' \
   --exclude='./misc/openharmony/loopbackhap/local.properties' \
   .
@@ -669,7 +711,7 @@ cd /root/ohos-go && tar czf /opt/go1.27.1-ohos-beta2-linux-amd64.tar.gz \
 F=<tarball>
 # 1. 成员名。词汇表要和打包命令里的 --exclude 对齐 —— 只写几个显眼的词，
 #    「必须为空」证明的只是那几个词没进包，不是排干净了。
-tar tzf $F | grep -E 'ohos-test-results|\.DS_Store|\.hvigor|resume\.sh|^[^/]+/\.git/|local\.properties|/entry/build/|/\.claude/|/CLAUDE\.md$|/openharmony_[a-z0-9_]+/'  # 必须为空
+tar tzf $F | grep -E 'ohos-test-results|\.DS_Store|\.hvigor|resume\.sh|^[^/]+/\.git/|local\.properties|/entry/build\.|/\.claude/|/CLAUDE\.md$|/openharmony_[a-z0-9_]+/|\.ai-review|\.idea/|\.cxx/|clang-tidy|clangd|oh_modules|entry/libs|oh-package-lock'  # 必须为空
 tar tzf $F | wc -l                                        # ≈17470（只随新增源码文件增长）；暴增说明排漏了
 # 2. 字节数。这才是看得见「目标架构工具链缓存」的那把尺（见本节开头）。
 ls -lh $F                                                 # 69M；明显更大就是排漏了
