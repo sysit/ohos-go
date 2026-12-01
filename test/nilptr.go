@@ -8,7 +8,9 @@
 // in a large address space.
 
 // Address space starts at 1<<32 on AIX and on darwin/arm64 and on windows/[amd64/arm64], so dummy is too far.
-//go:build !aix && (!darwin || !arm64) && (!windows || (!amd64 && !arm64))
+// openharmony is the same class: DefaultPIE loads the binary high (measured &dummy = 0x55762a5ea0,
+// ~350 GB into a 39-bit address space), so the 256 MB self-check always fails.
+//go:build !aix && (!darwin || !arm64) && (!windows || (!amd64 && !arm64)) && !openharmony
 
 package main
 
