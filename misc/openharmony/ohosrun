@@ -32,6 +32,18 @@ shift
 [ -f "$bin" ] || { echo "ohosrun: no such file: $bin" >&2; exit 2; }
 name=$(basename "$bin")
 
+# OHOS_SIGN=1 self-signs a copy of the binary before pushing. Commercial
+# devices refuse to exec an unsigned ELF under /data/local/tmp; emulators do
+# not care. Signing the build output in place would poison caches, so sign a
+# copy.
+if [ "${OHOS_SIGN:-0}" != "0" ] && [ -n "${OHOS_SIGN:-}" ]; then
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	cp "$bin" "$tmp/$name"
+	sh "$(dirname "$0")/sign.sh" "$tmp/$name" >/dev/null || exit 2
+	bin="$tmp/$name"
+fi
+
 remote=$DIR/$name
 "$HDC" -t "$TARGET" shell "mkdir -p $DIR" >/dev/null
 "$HDC" -t "$TARGET" file send "$bin" "$remote" >/dev/null

@@ -2087,6 +2087,21 @@ func asmbElf(ctxt *Link) {
 			ph.Flags = elf.PF_R
 			ph.Memsz = tlssize
 			ph.Align = uint64(ctxt.Arch.RegSize)
+			if buildcfg.GOOS == "openharmony" {
+				// Give PT_TLS a non-zero file offset. HarmonyOS's
+				// binary-sign-tool rewrites the program headers of the
+				// file it signs and, when PT_TLS has p_offset == 0 (it
+				// overlaps the first PT_LOAD at offset 0), it overwrites
+				// Filesz/Memsz with that LOAD segment's size. The result
+				// crashes on the first TLS access (SIGSEGV at startup).
+				// Nothing reads the TLS initialisation image through this
+				// offset (Filesz is 0, .tbss occupies no file space), so
+				// pointing it at the data segment is safe.
+				//
+				// Gated on openharmony: other ELF targets never sign and
+				// should keep upstream's program header layout.
+				ph.Off = Segdata.Fileoff
+			}
 		}
 	}
 

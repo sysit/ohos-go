@@ -9,6 +9,7 @@
 #	runtests.sh --toolchain DIR  换一棵树跑（验收交付物：解包出来的 tar）
 #	runtests.sh -o DIR           换结果目录（默认 ohos-test-results）
 #	runtests.sh --selftest       只验「跳过判据」，不碰设备
+#	runtests.sh --sign           产物在宿主侧自签名（真机 sh 域要求）
 #
 # 默认给 go test 加 -short。**这不是偏好，是设备物理上跑不动**：4GB guest 装不下
 # 那些「按平台位数模拟海量条目」的测试。2026-09-21 实测 archive/zip 的
@@ -51,6 +52,7 @@ OHOS_SDK=${OHOS_SDK:-/Applications/DevEco-Studio.app/Contents/sdk/default/openha
 OHOS_TARGET=${OHOS_TARGET:-127.0.0.1:5555}
 
 OUT=ohos-test-results
+SIGN=0
 HOST_TIMEOUT=300
 DEV_TIMEOUT=240
 VERBOSE=
@@ -189,6 +191,7 @@ while [ $# -gt 0 ]; do
 	-f|--force) FORCE=1 ;;
 	--toolchain) ROOT=$2; EXTERNAL=1; shift ;;
 	--selftest) SELFTEST=1 ;;
+	--sign)     SIGN=1 ;;   # 宿主侧自签名：真机 sh 域要求已签名二进制
 	-v)         VERBOSE=-v ;;
 	-o)         OUT=$2; shift ;;
 	-t)         HOST_TIMEOUT=$2; shift ;;
@@ -222,6 +225,17 @@ export GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1
 export CC="$OHOS_SDK/native/llvm/bin/clang --target=aarch64-linux-ohos --sysroot=$OHOS_SDK/native/sysroot -D__MUSL__"
 export PATH="$ROOT/bin:$PATH"
 export OHOS_TARGET
+
+# 宿主侧自签名（--sign）：cmd/go 在 updateBuildID 之后调 SDK 的
+# binary-sign-tool.jar 给链接产物签名。真机的 sh 域拒绝 exec 未签名二进制；
+# 模拟器不验，但签了也只有好处（不会改变行为，只是多了 .codesign 段）。
+if [ "$SIGN" = 1 ]; then
+	export GOOHOS_SIGN=1
+	if [ -z "${GOOHOS_SIGN_JAR:-}" ]; then
+		export GOOHOS_SIGN_JAR="$OHOS_SDK/toolchains/lib/binary-sign-tool.jar"
+	fi
+	[ -f "$GOOHOS_SIGN_JAR" ] || die "签名工具不存在：$GOOHOS_SIGN_JAR（设 GOOHOS_SIGN_JAR 或 OHOS_SDK）"
+fi
 
 # SDK 缺席的话上面那条 CC 指向一个不存在的 clang，**每一个 cgo 包都 FAIL** ——
 # 而 FAIL 的形状和 port 缺陷一模一样（`net`、`os/user`、`crypto/x509` 全红）。这个脚本

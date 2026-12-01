@@ -1617,6 +1617,13 @@ func (b *Builder) printLinkerConfig(h io.Writer, p *load.Package) {
 		// GO_EXTLINK_ENABLED controls whether the external linker is used.
 		fmt.Fprintf(h, "GO_EXTLINK_ENABLED=%s\n", cfg.Getenv("GO_EXTLINK_ENABLED"))
 
+		// Signing rewrites the linked file, so its configuration has to
+		// invalidate the link cache; otherwise toggling GOOHOS_SIGN would
+		// reuse an unsigned binary (or vice versa).
+		if cfg.Goos == "openharmony" {
+			fmt.Fprintf(h, "ohossign %q jar %q\n", os.Getenv("GOOHOS_SIGN"), os.Getenv("GOOHOS_SIGN_JAR"))
+		}
+
 		// TODO(rsc): Do cgo settings and flags need to be included?
 		// Or external linker settings and flags?
 
@@ -1666,6 +1673,11 @@ func (b *Builder) link(ctx context.Context, a *Action) (err error) {
 
 	// Update the binary with the final build ID.
 	if err := b.updateBuildID(a, a.Target); err != nil {
+		return err
+	}
+
+	// Sign after the build ID is final: the signature covers it.
+	if err := b.signOutput(a.Target); err != nil {
 		return err
 	}
 
@@ -1938,8 +1950,12 @@ func (b *Builder) linkShared(ctx context.Context, a *Action) (err error) {
 
 	// TODO(rsc): There is a missing updateBuildID here,
 	// but we have to decide where to store the build ID in these files.
+	if err := BuildToolchain.ldShared(b, a, a.Deps[0].Deps, a.Target, importcfg, a.Deps); err != nil {
+		return err
+	}
 	a.built = a.Target
-	return BuildToolchain.ldShared(b, a, a.Deps[0].Deps, a.Target, importcfg, a.Deps)
+	// Sign the shared library for HarmonyOS execution.
+	return b.signOutput(a.Target)
 }
 
 // BuildInstallFunc is the action for installing a single package or executable.
