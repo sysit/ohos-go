@@ -198,8 +198,8 @@ echo "$out" | awk -v m="$max" -v v="$refver" '$1==m && $2==v {print $3; exit}'  
 | API 登记 | `api/go1.22.txt` 的两行 `IsOpenharmony` + `src/cmd/api/main_test.go` 放行 `gitee/` 提案号。**技术债**：上游 `cmd/api` 期待纯数字提案号，放行是本地补丁；升级后必须确认 `go test cmd/api` 仍 PASS，且 `api/go1.22.txt` 未被上游重排（该文件已冻结，但 `cmd/api` 的补丁会随上游改动冲突） |
 | `os/user` 沙箱兜底 | `os/user/cgo_lookup_unix.go` 的 `current()` —— 应用沙箱 uid 不在 `/etc/passwd`，失败时用 uid/gid/`$HOME` 合成 `User`（2026-11-30 **已移植**；`sh` 域实测 `Current()` 正常） |
 | `os.Rename` 尾斜杠语义 | `os/file_unix.go` 的 `rename()` —— OHOS 内核会吞掉尾斜杠而不是 `ENOTDIR`，用 `runtime.IsOpenharmony` 守卫在用户态补回（2026-11-30 **已移植**；模拟器实测 `rename(file/ → g)` 返回 `ENOTDIR`，目录尾斜杠仍成功） |
-| net 的 MAC 来源 | `net/interface_table_openharmony.go` 改读 `getifaddrs` 的 AF_PACKET + NDK 兜底（`cgo_mac_openharmony.go`），配 7 个不变量测试（2026-11-30 **已移植**；`sh` 域按设计 SKIP，应用域验证被 §4.4 的 exec 限制挡住） |
-| 签名 / `PT_TLS` | `cmd/internal/codesign`（设备侧）+ `cmd/go` 的 `GOOHOS_SIGN=1`（宿主侧 jar 自签，`src/cmd/go/internal/work/sign.go`）+ `misc/openharmony/sign.sh`；`ld/elf.go` 的 `PT_TLS.p_offset` 用 `buildcfg.GOOS == "openharmony"` 收窄。**2026-11-30 已落地**：`.codesign` 段 + `PT_TLS filesz=0` + 模拟器可执行；真机待验 |
+| net 的 MAC 来源 | `net/interface_table_openharmony.go` 改读 `getifaddrs` 的 AF_PACKET + NDK 兜底（`cgo_mac_openharmony.go`），配 7 个不变量测试（2026-11-30 **已移植**；`sh` 域按设计 SKIP；2026-12-01 已用 in-process `goprobe` 在模拟器/真机 app 域验证 MAC） |
+| 签名 / `PT_TLS` | `cmd/internal/codesign`（设备侧）+ `cmd/go` 的 `GOOHOS_SIGN=1`（宿主侧 jar 自签，`src/cmd/go/internal/work/sign.go`）+ `misc/openharmony/sign.sh`；`ld/elf.go` 的 `PT_TLS.p_offset` 用 `buildcfg.GOOS == "openharmony"` 收窄。**2026-11-30 已落地**：`.codesign` 段 + `PT_TLS filesz=0` + 模拟器可执行；**2026-12-01 真机边界**：签名不改变 `sh`/app 域的 exec 拒绝（§4.5） |
 
 ### 4.2 能力实测结论（2026-09，go1.27.1）
 
@@ -219,7 +219,7 @@ echo "$out" | awk -v m="$max" -v v="$refver" '$1==m && $2==v {print $3; exit}'  
 | `-msan` | ❌ 不可行 | SDK 里 `libclang_rt.msan*` 为零，且 MSan 要求插桩过的 libc，OHOS musl 不是 → 每个 libc 调用都会假阳性。`MSanSupported` 的 `default: return false` 保持不动 |
 | SVE | ✅ 汇编器可用（需 `GOEXPERIMENT=simd`） | `ZADD Z7.D, Z23.D, Z13.D` 为 `openharmony/arm64` 编出 `04e702ed`，与上游 `arm64sveenc.s` 期望的 `ed02e704` 逐字节相符。硬件执行未验：shell uid 读不了 `/proc/cpuinfo` |
 | x509 系统根 | ✅ **应用域直接可用，不需要任何 env** | 本条原先记的是「❌ 外部进程取不到，正解是 `SSL_CERT_FILE`」—— **那是把 `sh` 域的载体限制当成了平台限制**，与下一行的环回是同一类错误（`sh` 域观测到的 `open /etc/ssl/certs: permission denied` 不能外推到应用域）。2026-09-22 用 `loopbackhap` 夹具在应用域（uid `20020077`）按 Go 的真实读取路径逐环验：`ReadDir("/etc/ssl/certs")` OK（1 条目 `cacert.pem`）→ 该条目 `lstat` **非软链**（否则会被 `readUniqueDirectoryEntries` 丢掉，成空池静默失败）→ `ReadFile` OK（191450 B，真 PEM）→ 同一份字节在宿主 `AppendCertsFromPEM` **125/125**。故 `root.go:199` 返回非空池。**不加 `root_openharmony.go` 这个结论是对的，但理由与当初写的相反：不是「取不到所以用 env」，是「上游 `certDirectories[0] = /etc/ssl/certs` 本来就命中 OHOS 的 bundle 目录」。** 唯一真缺口：`/data/certificates/user_cacerts`（OHOS 用户 CA）应用域 EACCES → **用户自装 CA 取不到**，照抄 Android 那两行无效（问题是权限不是路径），要做得走 OHOS cert framework + cgo，是**真特性不是补丁** |
-| 真机执行 | ❌ `sh` 域不能 exec `/data/local/tmp` 里的**任何**文件 | 2026-12-01 在 `4VM0125513000074`（HED-AL00，HarmonyOS 7.0.0.130，API 26）实测：未签名、`GOOHOS_SIGN=1` 宿主自签、以及从 `/system/bin` 复制来的 toybox，**全部 `Permission denied`（rc=126）**；同一 shell 域里 `/system/bin/toybox id` 却能跑。`/data/local/tmp` 的标签是 `u:object_r:data_local_tmp:s0`。⇒ **宿主自签解不开真机 `sh` 域**（三种二进制结果相同；最可能是目录标签的 exec 策略，真机 avc 日志不可读，无法与内核签名校验区分）；真机侧执行只能走 app 域，而 app 域需要绑定 bundle+UDID 的华为 debug profile（见 §4.5） |
+| 真机执行 | ❌ `sh` 域不能 exec `/data/local/tmp` 里的**任何**文件 | 2026-12-01 在 `4VM0125513000074`（HED-AL00，HarmonyOS 7.0.0.130，API 26）实测：未签名、`GOOHOS_SIGN=1` 宿主自签、以及从 `/system/bin` 复制来的 toybox，**全部 `Permission denied`（rc=126）**；同一 shell 域里 `/system/bin/toybox id` 却能跑。`/data/local/tmp` 的标签是 `u:object_r:data_local_tmp:s0`。⇒ **宿主自签解不开真机 `sh` 域**（三种二进制结果相同；最可能是目录标签的 exec 策略，真机 avc 日志不可读，无法与内核签名校验区分）；app 域也拒绝 exec 应用数据（§4.5），真机只剩 in-process 载体 |
 | **应用域环回 bind/listen/accept** | ✅ 可用 | **由 `sh` 域测不出来**。夹具 `misc/openharmony/loopbackhap`（无窗口 UIAbility，`@ohos.net.socket`）以 uid `20020077`（`u:r:app:s0`）跑：A `bind 127.0.0.1:0`、B `bind ::1:0`、C `bind 0.0.0.0:0`、D `listen 127.0.0.1:39321`、E 对自己 `connect` 并**收到入站连接**，五个全 OK。旁证：`com.9bt.transmissionbtm`（uid `20020076`）在同一个模拟器上 bind 了 `0.0.0.0:51413`。故 B 层 17 包环回类 FAIL 是 **`sh` 权限域限制，非 port 缺陷**（详见 `docs/ohos-full-test-plan.md` §5.1 / §5.3 的环回类） |
 | `-exec` 自动执行 | ✅ 可用 | `misc/go_openharmony_exec` 经 `go_<GOOS>_<GOARCH>_exec` 约定被 `go test` 自动发现：`GOOS=openharmony GOARCH=arm64 go test strings` → `ok strings 3.661s`。设备侧回程证据：`GOOS=linux GOARCH=arm64 IsOpenharmony=true`（**split identity 在运行中的设备进程里被观察到**），且故意失败的用例正确回传 `FAIL` + 非零退出码 |
 
@@ -322,8 +322,10 @@ GD 出现在需要它的地方、LE 出现在安全的地方，**由链接器决
 
 | 事实 | 探针 |
 |---|---|
-| `net.Interfaces()` 的 MAC 非空（`SIOCGIFHWADDR` 被内核拒绝） | 应用域/真机跑 `go test -run TestInterfaces net` |
-| 应用沙箱 `user.Current()` 不报错 | 小程序打印 `user.Current()` |
+| `net.Interfaces()` 的 MAC 非空（MAC 来自 AF_PACKET/NDK；`sh` 域 getifaddrs 被拒） | **in-process `goprobe`**（app 域/真机；`go test net` 在 `sh` 域覆盖不到 MAC） |
+| 应用沙箱 `user.Current()` 不报错 | `goprobe`（真机已验 uid 20020301 兜底） |
+| app 域 v4/v6 环回可用 | `goprobe` 的 `loopback4/6`（真机已验） |
+| 真机 `sh`/app 域 exec 必须仍是 EACCES | `apprun -system-sh` + 签名二进制探针；**不要把“签名后可 exec”当预期** |
 | `os.Rename("file/", …)` 必须 `ENOTDIR` | 单测 |
 | `SCM_RIGHTS` 在发送进程退出前可达 | `go test -run TestPassFD syscall` |
 | `fallocate` 在设备 FS 返回 EACCES（链接器要容忍） | 设备内链接一次 |
@@ -331,9 +333,9 @@ GD 出现在需要它的地方、LE 出现在安全的地方，**由链接器决
 
 （签名/`PT_TLS` 已落地。**2026-12-01 真机实测更正**：商用真机的 `sh` 域拒绝 exec `/data/local/tmp`
 里的**任何**文件（未签名、宿主自签、甚至从 `/system/bin` 复制的 toybox），所以宿主签名**解不开**
-真机 `sh` 域；它只对接受自签的域/构建有意义。另：2026-11-30 模拟器上**应用域 exec 被 SELinux 拒绝**
-（`app_data_file:file execute`，签名与否一样），而真机 app 域被 HAP 签名挡住。两件事都见 §4.5 与
-`docs/ohos-full-test-plan.md` §5.13。）
+真机 `sh` 域；它只对接受自签的域/构建有意义。**真机 app 域也已验**：用 DevEco 自动签名装上的
+调试 HAP，仍拒绝 exec 应用数据目录里的二进制（`app_data_file:file execute`，宿主自签也一样）；
+能跑通的只有 **in-process `goprobe`**。两件事都见 §4.5 与 `docs/ohos-full-test-plan.md` §5.13。）
 
 ### 4.5 真机实测事实（2026-12-01，HED-AL00 / HarmonyOS 7.0.0.130）
 
@@ -835,4 +837,4 @@ gh pr create -R sysit/ohos-go --base main --head <分支> --title "..." --body-f
 | macOS 宿主（主开发机） | 仓库 `~/projects/ohos-go`；已装工具链 `~/go1.27.1-ohos`（§6.7）；bootstrap `GOROOT_BOOTSTRAP=/opt/homebrew/opt/go/libexec`（实测 go1.26.5） |
 | OHOS SDK | `/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony`（设成 `OHOS_SDK`） |
 | Linux 宿主 | `ssh root@172.16.1.238`（Debian 13，8 核）。树 `/root/ohos-go` 是 **rsync 拷贝、不是 git 仓库**；bootstrap `/usr/lib/go-1.25`（`golang-1.25-go`）；**没有 OHOS SDK**，所以只跑得到 A 层（宿主侧，基线 377 ok / 0 FAIL），cgo 与全部 openharmony 目标跑不了。同步源码用**锚定斜杠**的 `--exclude '/pkg/'`，写 `'pkg/'` 会排掉上游签入的 `src/cmd/api/testdata/src/pkg` 导致假红 |
-| 设备 | 模拟器 `127.0.0.1:5555`（aarch64，能 exec，全量设备测试落它）；商用真机 `4VM0125513000074` 的 `sh` 域拒绝 exec `/data/local/tmp` 下的未签名二进制。两台都是 **39 位 VMA**（决定 `-race` 开不开门，见 §4.2） |
+| 设备 | 模拟器 `127.0.0.1:5555`（aarch64，能 exec 测试二进制，全量设备测试落它）；商用真机 `4VM0125513000074` 的 `sh` 域拒绝 exec `/data/local/tmp` 下**任何**文件、app 域拒绝 exec 应用数据（签名 HAP 也一样），真机只能跑 in-process 探针（§4.5）。两台都是 **39 位 VMA**（决定 `-race` 开不开门，见 §4.2） |

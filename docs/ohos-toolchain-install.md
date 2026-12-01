@@ -141,8 +141,12 @@ export OHOS_TARGET=127.0.0.1:5555   # 默认就是模拟器
 GOOS=openharmony GOARCH=arm64 go test strings
 ```
 
-- **模拟器 `127.0.0.1:5555` 是唯一能 exec 的目标。** 商用真机的 shell 域不能 exec
-  未签名二进制（`Permission denied`）。
+- **模拟器 `127.0.0.1:5555` 是唯一能 exec 测试二进制的目标。** 商用真机的 `sh` 域拒绝 exec
+  `/data/local/tmp` 下的**任何**文件（未签名/自签/复制系统二进制都一样），app 域也拒绝 exec
+  应用数据目录（签名 HAP 也一样）；真机只能用 in-process c-shared 探针验证平台能力，
+  见 `docs/go-upgrade-guide.md` §4.5。
+- **宿主侧签名（`GOOHOS_SIGN=1`）**只对“会检查签名”的域/构建有意义，不能解锁上面的 `sh` 域；
+  用法见 `CLAUDE.md` 与 `docs/go-upgrade-guide.md` §4.5。
 - 设备侧工作目录是 `GOROOT/src/<importPath>` 的镜像，所以依赖 `testdata` 的用例能找到文件。
 - **已知限制**：`hdc shell` 的回程**传不了 NUL**（NUL 处截断），且 shell 域（`uid=2000`）
   **不能 bind `127.0.0.1`**。后者是权限域限制，不是 port 缺陷 —— 应用域可以，

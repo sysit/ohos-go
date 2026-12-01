@@ -9,8 +9,8 @@
 
 先说结论，免得方案写完才发现期待错位。
 
-- **真机跑不了。** 商用版真机 `4VM0125513000074` 的 shell 域不能 exec `/data/local/tmp` 下的未签名二进制（§4.2）。设备侧结论**只能**来自模拟器 `127.0.0.1:5555`。
-  （已核对：模拟器 `uname -m` = `aarch64`，与 `GOARCH=arm64` 一致；`/data/local/tmp` 可读写。**真机不在线对本方案零影响** —— 唯一能 exec 的设备就是这台模拟器，别为凑真机花时间。）
+- **真机跑不了测试二进制。** 商用版真机 `4VM0125513000074` 的 `sh` 域拒绝 exec `/data/local/tmp` 下的**任何**文件（未签名、宿主自签、复制系统二进制都一样）；app 域也拒绝 exec 应用数据目录里的二进制（签名 HAP、自签二进制都试过，§5.13）。**能跑 `go test` 二进制的只有模拟器 `127.0.0.1:5555`**；真机只能跑 in-process c-shared 探针（`goprobe`，已验证 MAC/user/环回）。
+  （已核对：模拟器 `uname -m` = `aarch64`，与 `GOARCH=arm64` 一致；`/data/local/tmp` 可读写。真机的价值在 `app` 域/平台能力探针，不在测试二进制。）
 - **`-race` 不在本方案范围内，且不打算补。** 它是开发期诊断工具，产物永远不带；设备只有 39 位 VMA，而 Go 的 race runtime 硬编在 48 位布局上（四层闸、上游立场、替代路径见 `go-upgrade-guide.md` §4.2 的 `-race` 行）。所有 `-race` 变体不是在"验证功能"，是在验证一个已知不行的事实。**竞态要在宿主上验。**
 - **单设备串行是硬约束。** `go_openharmony_exec` 用 `flock` 把所有 hdc 访问串行化（`lock()`，因为 hdc 本身不安全并发），而 `go test` 默认并行跑包。所以 262 个有测试的包实际是**顺序** push + run，吞吐上不去。多设备并行也不成立——只有一台能 exec。
 - **因此全量一轮是小时级，不是分钟级。** 估算见第 6 节。方案必须设计成**可中断、可续跑、可分批**，不能指望一把梭跑完。
@@ -168,7 +168,7 @@ go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' std   # 
 |---|---|---|
 | 环回 TCP/UDP 被禁 | `net`(61 FAIL)、`net/http`(3)、`os/exec`(1)、`os` | `listen tcp6 [::1]:0: bind: permission denied`、`dial udp …: setsockopt: permission denied`、`http_test.go:128: GOROOT/src not available`（此条是 SKIP，非 FAIL） |
 | unix socket 被禁 | `net`、`syscall`(2) | `listen unix …/sock: bind: permission denied`、`creds_test.go:55: getsockopt: permission denied`、`TestPassFD: child process: "failed to find unix fd"` |
-| `getifaddrs` 被拒 | `net`(4：`TestInterfaces`、`TestInterfaceAddrs`、`TestInterfaceUnicastAddrs`、`TestInterfaceMulticastAddrs`) | `interface_test.go:54/87/106/133: route ip+net: _C_getifaddrs: permission denied` —— 上游 Linux 走 netlink，openharmony 换成 `getifaddrs`（`interface_table_openharmony.go`）；设备 `sh` 域无此权限，与环回 `bind` 同类，**非 port 缺陷**（应用域未测） |
+| `getifaddrs` 被拒 | `net`(4：`TestInterfaces`、`TestInterfaceAddrs`、`TestInterfaceUnicastAddrs`、`TestInterfaceMulticastAddrs`) | `interface_test.go:54/87/106/133: route ip+net: _C_getifaddrs: permission denied` —— 上游 Linux 走 netlink，openharmony 换成 `getifaddrs`（`interface_table_openharmony.go`）；设备 `sh` 域无此权限，与环回 `bind` 同类，**非 port 缺陷**（app 域已测：in-process 探针里 `net.Interfaces()` 正常，见 §5.13） |
 | `linkat`/`link` 被拒 | `os`(TestHardLink、TestRootLinkFrom/RenameFrom) | `root.Link("a","destination") = linkat a destination: permission denied; want success` |
 | fifo `open` 被拒 | `os`(TestFIFONonBlockingEOF) | `fifo_test.go:217: Error opening fifo for read: open …/issue-66239-fifo: permission denied` |
 | `prlimit`/rlimit 被拒 | `syscall`(TestPrlimitOtherProcess) | `Failed to get the current nofile limit: permission denied`（**同文件的子测试 `TestPrlimitFileLimit` PASS**，说明测的是权限不是功能） |
@@ -860,7 +860,7 @@ B 层 22 个 FAIL 里 17 个是环回类，已证是 `sh` 域限制（§5.3）�
 |---|---|
 | 应用进程身份 | `uid=20020077`，`/proc/self/attr/current` = `o:r:debug_hap:s0` |
 | 二进制落地 | `mode=100755`，`access(X_OK)=ok` |
-| `execv(应用数据里的测试二进制)` | **EACCES**（未签名与宿主侧自签名**一样**） |
+| `execv(应用数据里的测试二进制)` | **EACCES**（未签名与宿主侧自签名**一样**；2026-12-01 真机装签名 HAP 后仍一样） |
 | `execv(/system/bin/toybox)` | **成功**（`id: bad uid 20020077`，toybox 不认识该 uid，但 exec 过了） |
 | 把 toybox **复制**到应用数据再 exec | **EACCES** |
 | `stat /bin/sh`、`/system/bin/sh` | 对 app 域 **EACCES**（连 stat 都不行） |
@@ -871,7 +871,8 @@ B 层 22 个 FAIL 里 17 个是环回类，已证是 `sh` 域限制（§5.3）�
 **对 17 条环回 FAIL 的含义**：**换执行域这条路在模拟器上走不通**。要真正消掉它们，只有三种可能：
 
 1. **商用真机的策略不同**（华为 1.26.7 的 `codesign` 注释暗示签名后可在应用沙箱执行；
-   但至少"模拟器 + debug HAP + 宿主 jar 自签名"这一组合不成立）。真机 `4VM0125513000074` 不在线，未验；
+   但至少“模拟器 + debug HAP + 宿主 jar 自签名”这一组合不成立）。**2026-12-01 真机已验：装签名
+   HAP、送自签二进制，仍是 EACCES ⇒ 这条也不成立**；
 2. **系统应用 / 预置应用**（`system_app` 域）可能有 `app_data_file:file execute`，那是另一条发布路径；
 3. **不换域**：接受这 17 条是 `sh` 域载体限制（现状）。
 
@@ -889,7 +890,7 @@ B 层 22 个 FAIL 里 17 个是环回类，已证是 `sh` 域限制（§5.3）�
 - app 域载体被 HAP 签名挡住：`hdc install` → `code:9568320 error: no signature file`。本机已有华为
   debug profile（`com.9bt.v2rayHM` / `com.9bt.transmissionbtm` / `com.9bt.transmission` /
   `com.transmissionhm.app`，device-id 含本机 UDID），但没有 `com.9bt.ohosloop` 的 —— 需要为其在
-  DevEco 里"自动生成签名"后才能装。
+  DevEco 里"自动生成签名"后才能装。（**2026-12-01 晚已签名并安装成功，结果见本节末尾。**）
 - `sh` 域读不到 `/etc/ssl/certs`、`/sys/class/net`、`/proc/net/if_inet6`、`/proc/net/fib_trie`。
 - **`SIOCGIFHWADDR` 在 `sh` 域可用**：`toybox ifconfig -a` 列出 `wlan0 ... HWaddr 42:4c:d8:6c:81:f3`；
   模拟器探针进一步确认 `SIOCGIFHWADDR` 成功、`getifaddrs`/netlink 被拒、`SIOCGIFINDEX` 被拒。
@@ -930,7 +931,7 @@ net MAC 与 os/user 改动，并把"17 条环回 FAIL 是 `sh` 域载体限制"�
 
 **边界**：in-process 载体只能验证"平台能力 + 我们自己的库"，**跑不了 `go test` 的测试二进制**
 （测试驱动需要 exec）。所以 17 条 FAIL 仍然存在（除非在 app 域里用其它方式重建测试驱动）；
-真机上的 in-process 验证也还需要一个签好名的 HAP。
+真机上的 in-process 验证已在 2026-12-01 晚用签名 HAP 完成（见下）。
 
 **2026-12-01 晚（签名 HAP 装上后）的最终结论**：
 

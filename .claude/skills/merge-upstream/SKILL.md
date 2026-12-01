@@ -148,7 +148,11 @@ git grep -n 'openharmony/' -- '*_test.go'     # 每一条都要人工判一次�
 | ASan 平台登记 | `internal/platform/supported.go` — `ASanSupported` 的 openharmony case |
 | 默认 PIE | `internal/platform/supported.go` — `DefaultPIE` 的 `"android", "ios", "openharmony"`。丢了它 cgo 可执行文件会 `Signal 11` |
 | ELF 解释器 | `cmd/link/internal/ld/elf.go` — `case objabi.Hlinux` 里的 openharmony 分支，取 `LinuxdynldMusl` 而不是探测宿主。丢了它纯 Go 的 PIE 二进制在设备上 ENOENT |
-| 其它 stdlib 替换 | `net/interface_table_openharmony.go` + `net/interface_table_linux.go` + `net/cgo_unix_cgo.go`（`getifaddrs` 替 netlink）、`time/zoneinfo_openharmony.go`、`mime/type_openharmony.go` |
+| net 接口表（`getifaddrs` 枚举 + AF_PACKET/NDK MAC） | `net/interface_table_openharmony.go`、`net/cgo_mac_openharmony.go`、`net/cgo_openharmony_cgo.go`、构建约束 `cgo && !netgo && openharmony`；测试 `net/interface_table_tags_test.go`（矩阵）与 `net/interface_mac_openharmony_test.go`（`sh` 域 SKIP，app 域/真机跑） |
+| os 沙箱语义 | `os/user/cgo_lookup_unix.go`（uid 不在 passwd 时兜底）、`os/file_unix.go`（rename 尾斜杠补偿） |
+| 宿主侧签名 / `PT_TLS` | `cmd/go/internal/work/sign.go` + `exec.go`（`GOOHOS_SIGN`）、`cmd/internal/codesign`、`cmd/link/internal/ld/elf.go` 的 `PT_TLS.p_offset`、`misc/openharmony/sign.sh`、`runtests.sh --sign` |
+| app 域载体（in-process 替代） | `misc/openharmony/{apprun,goprobe}`、`misc/openharmony/loopbackhap`（AppRunAbility + NAPI）；`goprobe` 是 c-shared，**app 数据 exec 已被策略否定** |
+| 其它 stdlib 替换 | `time/zoneinfo_openharmony.go`、`mime/type_openharmony.go` |
 | `go.env` 的 `GOTOOLCHAIN=local` | 仓库根 `go.env` **逐字就是发出去的值**；上游是 `auto`，合并会被盖掉，且**症状只在下游**（会去下官方工具链，编不出 `openharmony`） |
 
 合并后**必须在设备上重跑能力验收**（夹具 `misc/openharmony/`，结论表见
@@ -166,8 +170,10 @@ OS 语义差异，来自 2026-11-30 与华为 1.26.7 的对账（详见 `docs/oh
 
 | 事实 | 探针 |
 |---|---|
-| `net.Interfaces()` 的 MAC 非空（`SIOCGIFHWADDR` 被内核拒绝） | 应用域/真机跑 `go test -run TestInterfaces net` |
-| 应用沙箱 `user.Current()` 不报错 | 小程序打印 `user.Current()` |
+| `net.Interfaces()` 的 MAC 非空 | **in-process `goprobe`**（app 域/真机；`go test net` 在 `sh` 域因 getifaddrs EACCES 覆盖不到 MAC） |
+| 应用沙箱 `user.Current()` 不报错 | `goprobe`（真机已验 uid 20020301 兜底） |
+| app 域 v4/v6 环回可用 | `goprobe` 的 `loopback4/6`（真机已验） |
+| 真机 `sh`/app 域 exec 必须仍是 EACCES | `apprun` 的 `-system-sh` + 签名二进制探针；**不要把“签名后可 exec”当预期**（已实测否定） |
 | `os.Rename("file/", …)` 必须 `ENOTDIR`（OHOS 内核吞尾斜杠） | 单测 |
 | `SCM_RIGHTS` 在发送进程退出前可达 | `go test -run TestPassFD syscall` |
 | `fallocate` 在设备 FS 返回 EACCES | 设备内链接一次 |

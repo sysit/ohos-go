@@ -32,7 +32,7 @@
    我们那 22 个 B 层 FAIL **没有一条被他们的 delta 修掉或跳过**——但有 **17 条（环回类）**本来预期能靠
    **换执行域**消掉（应用域 bind/listen/accept 已由 HAP 夹具证实）。**2026-11-30 实测翻案**：
    应用域可以收下并落地测试二进制，但 `execv` 被 SELinux 拒绝（`app_data_file:file execute`，签名与否一样），
-   所以这条路在模拟器上不成立（§3.1 路线 B、测试计划 §5.13）。
+   所以这条路在模拟器与商用真机（签名 HAP 也已试）上都不成立（§3.1 路线 B、测试计划 §5.13）。
 4. **发布工程有硬伤，别当范本**：`VERSION` 写 `go1.26.7`，实际基线是 1.26 分支 2026-08-28 的提交
    （= go1.26.7 + 5 个之后的上游补丁）；`opGen.go` 是陈旧的生成文件；`gcc_musl_linux.c` 缺 `<features.h>`
    （glibc 会被误判成 musl，我们已修）；`test/tls_*.s` 的逗号分隔符让三个用例**从未真正校验过**（我们已修）；
@@ -226,7 +226,8 @@ java -jar $OHOS_SDK/toolchains/lib/binary-sign-tool.jar sign -selfSign 1 \
 确定是 `sh` 域载体限制（真机 Go 代码级证据）。
 细节见 `docs/ohos-full-test-plan.md` §5.13；载体在 `misc/openharmony/loopbackhap`
 （`AppRunAbility` + `entry/src/main/cpp/apprun.cpp`），宿主工具 `misc/openharmony/apprun`。
-真机策略是否不同（华为 `codesign` 注释暗示签名后可在应用沙箱执行）**未验**。
+真机策略是否不同：**2026-12-01 已验，结论相同** —— 真机装签名 HAP（`o:r:debug_hap:s0`）、
+送宿主自签二进制，`execv` 仍是 EACCES。华为注释里的“签名后可在应用沙箱执行”在这台设备上不成立。
 
 **风险**：
 
@@ -236,8 +237,10 @@ java -jar $OHOS_SDK/toolchains/lib/binary-sign-tool.jar sign -selfSign 1 \
   我们 release 对账的 `bin/` 指纹口径要同步调整。
 - 他们的 `bootstrap.bash` 在缺 `binary-sign-tool` 时**直接失败**——对"只想交叉编译、不需要签名"的宿主是误伤，
   移植时改成**告警 + 跳过**。
-- 自签二进制**是否被商用真机接受**未验证（他们的注释暗示可以，我们只在模拟器上验证过）。
-- 应用域 exec 的拒绝**是否模拟器特有**（`debug_hap` 域）未验证；真机/系统应用可能不同。
+- ~~自签二进制是否被商用真机接受~~ **已验（2026-12-01）**：真机 `sh` 域连系统二进制副本都拒，
+  签名与否无法区分；app 域里自签二进制同样 EACCES。
+- ~~应用域 exec 的拒绝是否模拟器特有~~ **已验：不是**。真机签名 HAP（`o:r:debug_hap:s0`）同样拒绝
+  app 数据目录 exec；能跑通的只有 in-process c-shared。
 
 ### 3.2 P0：net 的 MAC 获取
 
@@ -364,11 +367,12 @@ java -jar $OHOS_SDK/toolchains/lib/binary-sign-tool.jar sign -selfSign 1 \
 SELinux 否定（§3.1 路线 B），而他们把我们缺的签名/缓存/buildid 基础设施写完了——
 那套东西在真机 `sh` 域仍然有用，只是救不了这 17 条。这个判断比"抄几个补丁"重要。
 
-### 4.5 可以立即做的两件事（不改执行载体）
+### 4.5 两件收尾（原建议）
 
-1. 给 `runtests.sh` 的失败分类加一维"**这个失败在哪个域观测到**"（`sh-domain` / `app-domain` / `unknown`），
-   让 17 条环回类在台账里自动带"未在应用域验证"标签，避免下次又有人当平台限制。
-2. 补一条**能真的失败的** MAC 测试（`sh` 域 skip、应用域/真机跑），让 MAC 缺陷不再被 `getifaddrs` EACCES 掩盖。
+1. **未做（暂缓）**：给 `runtests.sh` 的失败分类加"域"维度。app 域已确认不能执行测试二进制，
+   现在只剩 `sh` 域与 in-process 两类，标签的收益下降；等有可 exec 的设备/域时再做。
+2. **已完成**：`net/interface_mac_openharmony_test.go`——`sh` 域 skip、app 域/真机跑，
+   并已用 `goprobe` 在真机 app 域验证 MAC（`wlan0` 与 `ifconfig` 一致）。
 
 ---
 
@@ -411,8 +415,8 @@ SELinux 否定（§3.1 路线 B），而他们把我们缺的签名/缓存/build
 
 | # | 动作 | 工作量 | 验收 |
 |---|---|---|---|
-| 1 | **真机验证宿主侧签名** | ❌ 2026-12-01 | 商业化真机 `sh` 域拒绝 exec `/data/local/tmp` 的任何文件（含自签）；宿主自签不改变结果。结论改为：真机侧执行只能走 app 域（需华为 debug profile） |
-| 2 | `codesign` 包 + `PT_TLS` 修正 + 宿主侧签名（`GOOHOS_SIGN` / `sign.sh`） | ✅ 2026-11-30 | 模拟器已验（`.codesign` 段 + `PT_TLS` 不变 + 可执行）；真机待动作 1 |
+| 1 | **真机验证宿主侧签名** | ❌ 2026-12-01 | 商业化真机 `sh` 域拒绝 exec `/data/local/tmp` 的任何文件（含自签）；宿主自签不改变结果。结论：`sh` 域不可用；app 域也拒 app 数据 exec（见动作 5），真机只剩 in-process |
+| 2 | `codesign` 包 + `PT_TLS` 修正 + 宿主侧签名（`GOOHOS_SIGN` / `sign.sh`） | ✅ 2026-11-30（真机边界 2026-12-01） | 模拟器已验（`.codesign` 段 + `PT_TLS` 不变 + 可执行）；真机：签名不改变 `sh`/app 域的 exec 拒绝，见动作 1/5 |
 | 3 | net MAC + 7 个不变量测试（保留 `!netgo` 约束） | ✅ 2026-11-30（app 域实测 2026-12-01） | in-process c-shared 探针在**模拟器与真机** app 域都拿到 `wlan0` MAC（真机 42:4c:d8:6c:81:f3 与 ifconfig 一致）、`InterfaceAddrs` 正常；`sh` 域按设计 SKIP |
 | 4 | `os/user` 兜底、`os.Rename` 尾斜杠、`Chtimes` 容忍、`getwd` 长度、`fallocate` EACCES、`TestPassFD` 顺序 | ✅ 2026-11-30 | 模拟器：rename 返回 `ENOTDIR`、`user.Current()` 正常；`TestPassFD` 卡在 `sh` 域 unix socket 权限（未验） |
 | 5 | 应用域载体（HAP + `apprun`）跑 `go test` | ❌ 被策略否定（模拟器 + 真机签名 HAP） | `app_data_file:file execute` 被拒；真机装签名 HAP 后依旧；in-process c-shared 可验证平台能力，但跑不了测试二进制。见测试计划 §5.13 |

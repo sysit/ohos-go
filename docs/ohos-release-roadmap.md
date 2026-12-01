@@ -9,6 +9,17 @@
 > vs **release = 「别人可以依赖这个平台」（持续状态）**。
 > 测试类的活儿基本做完了，缺的全是让它*活着*的那部分。
 
+## 2026-12-01 状态刷新
+
+- 已发布：`v1.27.1-ohos`、`v1.27.2-ohos-beta1`；本文件 ①~⑧ 是 2026-09 的历史记录。
+- 签名：宿主侧 `GOOHOS_SIGN` + `PT_TLS` 修正已落地；**真机 `sh` 域仍拒绝 exec `/data/local/tmp`
+  任何文件**（含自签），app 域也拒绝 app 数据 exec（签名 HAP 已验）。
+- 测试：B 层 240 PASS / 22 FAIL；C 层历史 2739 RUN / 132 FAIL（`nilptr.go` 已排除，当前期望
+  2738 / 131）；17 条环回确认为 `sh` 域载体限制。
+- 真机可验证的只有 in-process c-shared 探针（`misc/openharmony/goprobe`，MAC/`user.Current()`/
+  v4v6 环回已验）。
+- CI 宿主迁 `macos-15`（`150394bc50`）；我们的 delta = 195 文件（`git diff go1.27.4 main`）。
+
 ## 执行顺序
 
 ~~① x509 应用域复验~~ ✅ → ~~② A 层重跑~~ ✅（顺带修掉 10 个丢失的 testdata）→ ~~③ 版本串~~ ✅ → ~~④ linux/amd64 宿主~~ ✅（**挖出一个真缺陷，已修**）→ ~~⑤ amd64 目标定性~~ ✅（原论断被推翻；补了一条真缺陷）→ ~~⑥ CI~~ ✅ → ~~⑦ 跟进承诺~~ ✅ → ~~⑧ 产物对账~~ ✅（又挖出一条 delta，见下）→ **⑨ 下次 cut 的待办**
@@ -621,7 +632,7 @@ B 层抓到 **7c**（包装嵌构建机绝对路径 → 12 个包假红），C �
 |---|---|
 | `-race` | 39 位 VMA vs Go race runtime 的 48 位布局。**是决策，不是欠债** —— 开发期诊断工具，产物不带；上游立场是「平台自己调 VMA」。四层闸与替代路径见 `docs/go-upgrade-guide.md` §4.2 |
 | `-msan` | SDK 无 `libclang_rt.msan*`，且要插桩过的 libc |
-| 真机 `sh` 域 exec | 未签名二进制被拒，换加载器绕过也无效；只影响*测试方式*，不影响产物 |
+| 真机 `sh` 域 / app 域 exec | 真机 `sh` 域拒任何 `/data/local/tmp` 文件（含自签）；app 域拒应用数据 exec（签名 HAP 也一样）。只影响*测试方式*，不影响产物；平台能力用 in-process 探针验证 |
 | `hdc shell` NUL 截断 | 只影响「测试输出含 NUL」；要修得改执行路径核心 |
 | x509 用户自装 CA | 应用域读不到 `/data/certificates/user_cacerts`；要做得走 OHOS cert framework + cgo，是真特性（见 ①） |
 

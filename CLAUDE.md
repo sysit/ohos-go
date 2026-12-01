@@ -69,10 +69,10 @@ The same signing pipeline exists device-side (`src/cmd/internal/codesign`).
 **Signing does not unlock a commercial device's `sh` domain.** On `4VM0125513000074` (HED-AL00,
 HarmonyOS 7.0.0.130, API 26) the `sh` domain refuses to exec *any* file under `/data/local/tmp` —
 unsigned, host-signed, and even a copy of `/system/bin/toybox` all fail with `Permission denied`
-(rc=126), because the directory is labelled `u:object_r:data_local_tmp:s0`. Executing on such a
-device requires the app domain, and installing a HAP there requires a Huawei debug profile bound to
-the bundleName and device UDID (the emulator accepts unsigned debug HAPs). Details:
-`docs/go-upgrade-guide.md` §4.5.
+(rc=126), because the directory is labelled `u:object_r:data_local_tmp:s0`. The app domain is not
+an escape hatch: it needs a signed HAP (a Huawei debug profile bound to the bundleName and device
+UDID; the emulator accepts unsigned debug HAPs) and then still refuses to exec app-data files (see
+the pitfall below). Details: `docs/go-upgrade-guide.md` §4.5.
 
 ## Architecture: the OpenHarmony port
 
@@ -92,7 +92,7 @@ The hard part of the port is **musl emulated TLS**, because OHOS c-shared librar
 - The compiler and linker emit/consume the extra relocations `R_AMD64_TLS_GD` / `R_ARM64_TLS_GD` (`cmd/internal/objabi/reloctype.go`, `cmd/internal/obj/x86/asm6.go`, `cmd/internal/obj/arm64/asm7.go`) and resolve the c-shared entry points in `runtime/rt0_openharmony_amd64.s` / `rt0_openharmony_arm64.s`.
 - `cmd/link/internal/ld/decodesym.go`'s `decodetypeGcprogShlibByReloc` reads GC data out of shared-library type descriptors, which normal Go binaries never need.
 
-Platform registration lives in `src/internal/platform/{zosarch,supported}.go`, `src/cmd/dist/build.go`, and `src/cmd/go/internal/{cfg,work}`; `runtime/malloc.go` caps `heapAddrBits` at 39 on `openharmony/arm64` (39-bit VMA devices). OHOS-specific stdlib replacements: `net/interface_table_openharmony.go` (getifaddrs-based, helpers in `cgo_openharmony_cgo.go`), `time/zoneinfo_openharmony.go` (parses musl's packed `tzdata`), `mime/type_openharmony.go`.
+Platform registration lives in `src/internal/platform/{zosarch,supported}.go`, `src/cmd/dist/build.go`, and `src/cmd/go/internal/{cfg,work}`; `runtime/malloc.go` caps `heapAddrBits` at 39 on `openharmony/arm64` (39-bit VMA devices). OHOS-specific stdlib replacements: `net/interface_table_openharmony.go` (getifaddrs enumeration; MAC from AF_PACKET records with an NDK fallback in `cgo_mac_openharmony.go`; build tag `cgo && !netgo && openharmony`), `os/user/cgo_lookup_unix.go` (sandbox-uid fallback), `os/file_unix.go` (rename trailing-slash compensation), `time/zoneinfo_openharmony.go` (parses musl's packed `tzdata`), `mime/type_openharmony.go`.
 
 ### Pitfall: early-init allocation order
 

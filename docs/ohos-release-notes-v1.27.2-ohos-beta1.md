@@ -68,7 +68,7 @@ SDK clang 绝对路径、`go.env` 的 `GOTOOLCHAIN=local` 不要改、目标为 
 |---|---|
 | 宿主 | **darwin/arm64、linux/amd64**，两份都是各自宿主上重建并实测的（见下）。其他宿主可自行 `make.bash` |
 | 目标 | `openharmony/amd64`、`openharmony/arm64` |
-| 设备侧执行 | 模拟器实测；商用真机的 `sh` 域不能 exec 未签名二进制 |
+| 设备侧执行 | 模拟器实测；商用真机 `sh` 域不能 exec `/data/local/tmp` 下任何文件（签名也一样），app 域也拒 app 数据 exec；真机可用 in-process 探针（2026-12-01 更新，见已知问题 5） |
 
 > **「支持」的粒度不一样，别当成一样**：`arm64` 是**构建期 + 运行期都验过**（模拟器上跑了
 > 262 个有测试的包）；`amd64` 只验到**构建期** —— 编译、链接、shlib gcprog 解码，
@@ -134,6 +134,12 @@ race 堆硬编在 824 GiB 区间而设备只有 39 位 VMA。上游立场：平�
 商用真机（`4VM0125513000074`）的 `sh` 域不能 exec `/data/local/tmp` 下的未签名二进制
 （HMMAC，`Permission denied`）。本轮所有设备侧结论出自模拟器。真机上跑 Go 的现实路径是
 HAP 内加载 c-shared 库（下游 v2rayHM 即此形态，已在真机长稳验证过 30 分钟——用 v1.27.1 工具链）。
+
+**2026-12-01 更新（不改变本 beta 的结论，只把边界说清）**：真机实测连**任何** `/data/local/tmp`
+文件都不能 exec（未签名、`GOOHOS_SIGN` 自签、复制系统二进制全拒）；用 DevEco 自动签名装上的
+调试 HAP，其 app 域也拒绝 exec 应用数据目录里的二进制（宿主自签也一样）。真机可跑的是
+**in-process c-shared 探针**（接口表/MAC、`user.Current()`、环回 v4/v6 已验），测试二进制仍只能
+在模拟器上跑。详见 `docs/go-upgrade-guide.md` §4.5 与 `docs/ohos-full-test-plan.md` §5.13。
 
 ### 6. 不要在设备上跑 `runtime/TestTracebackSystem`
 
