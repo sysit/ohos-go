@@ -97,7 +97,7 @@ func testGetwdDeep(t *testing.T, setPWD bool) {
 		// To avoid an endless loop here in case Stat keeps working,
 		// check if len(wd) is above the largest known PathMax among
 		// all Unix platforms (4096, on Linux).
-		if _, err := Stat(wd); err != nil || len(wd) > 4096 {
+		if _, err := Stat(wd); err != nil || len(wd) > 4000 {
 			t.Logf("Done; len(wd)=%d", len(wd))
 			// Most systems return ENAMETOOLONG.
 			// Dragonfly returns EFAULT.

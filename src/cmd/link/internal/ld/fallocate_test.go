@@ -28,7 +28,7 @@ func TestFallocate(t *testing.T) {
 	// Try fallocate first.
 	for {
 		err = out.fallocate(1 << 10)
-		if errors.Is(err, errors.ErrUnsupported) || err == errNoFallocate { // The underlying file system may not support fallocate
+		if errors.Is(err, errors.ErrUnsupported) || err == errNoFallocate || err == syscall.EACCES { // The underlying file system may not support fallocate
 			t.Skip("fallocate is not supported")
 		}
 		if err == syscall.EINTR {

@@ -7,6 +7,7 @@
 package syscall_test
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"internal/testenv"
@@ -175,9 +176,15 @@ func TestPassFD(t *testing.T) {
 	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1")
 	cmd.ExtraFiles = []*os.File{writeFile}
 
-	out, err := cmd.CombinedOutput()
-	if len(out) > 0 || err != nil {
-		t.Fatalf("child process: %q, %v", out, err)
+	// Start the child and read the socket before waiting for it: on
+	// OpenHarmony the ancillary data (SCM_RIGHTS) is lost when the sending
+	// process exits and its socket fd is closed, so CombinedOutput would
+	// make the child exit first and the rights would be gone.
+	var childOut bytes.Buffer
+	cmd.Stdout = &childOut
+	cmd.Stderr = &childOut
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 
 	c, err := net.FileConn(readFile)
@@ -226,6 +233,14 @@ func TestPassFD(t *testing.T) {
 	want := "Hello from child process!\n"
 	if string(got) != want {
 		t.Errorf("child process ReadAll: %q, %v; want %q", got, err, want)
+	}
+
+	// The child has finished sending; reap it and check that it stayed quiet.
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("child process: %q, %v", childOut.Bytes(), err)
+	}
+	if childOut.Len() > 0 {
+		t.Fatalf("child process: %q", childOut.Bytes())
 	}
 }
 

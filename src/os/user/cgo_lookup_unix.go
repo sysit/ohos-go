@@ -8,6 +8,7 @@ package user
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,7 +17,24 @@ import (
 )
 
 func current() (*User, error) {
-	return lookupUnixUid(syscall.Getuid())
+	u, err := lookupUnixUid(syscall.Getuid())
+	if err == nil {
+		return u, nil
+	}
+	// OpenHarmony application sandbox users have dynamically allocated UIDs
+	// that are not registered in /etc/passwd. Its own file-system model means
+	// there is no user database to consult, so build a User from the process
+	// credentials and HOME rather than failing outright.
+	if runtime.IsOpenharmony {
+		uid := strconv.Itoa(syscall.Getuid())
+		return &User{
+			Uid:      uid,
+			Gid:      strconv.Itoa(syscall.Getgid()),
+			Username: uid,
+			HomeDir:  os.Getenv("HOME"),
+		}, nil
+	}
+	return u, err
 }
 
 func lookupUser(username string) (*User, error) {

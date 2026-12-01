@@ -29,6 +29,7 @@ func TestOpenharmonyInterfaceTableTags(t *testing.T) {
 				table := selected(t, &ctxt, "interface_table_openharmony.go")
 				helpers := selected(t, &ctxt, "cgo_openharmony_cgo.go")
 				shared := selected(t, &ctxt, "cgo_unix_cgo.go")
+				mac := selected(t, &ctxt, "cgo_mac_openharmony.go")
 				if goos == "linux" && table {
 					t.Errorf("%s: interface_table_openharmony.go must not be selected", desc)
 				}
@@ -37,6 +38,9 @@ func TestOpenharmonyInterfaceTableTags(t *testing.T) {
 				}
 				if table && !shared {
 					t.Errorf("%s: cgo helpers selected without cgo_unix_cgo.go, which declares the types they use", desc)
+				}
+				if mac != table {
+					t.Errorf("%s: cgo_mac_openharmony.go selected = %v, want %v (it uses the same cgo helpers)", desc, mac, table)
 				}
 				if got := selected(t, &ctxt, "interface_table_linux.go"); got == table {
 					t.Errorf("%s: interface_table_linux.go selected = %v, want %v", desc, got, !table)

@@ -844,7 +844,18 @@ var stampTime = time.Now().Add(-3 * time.Second)
 // test-specific parts of GOROOT) appear old.
 func resetFileStamps() {
 	chtime := func(path string, info os.FileInfo, err error) error {
-		return os.Chtimes(path, oldTime, oldTime)
+		if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+			// On some platforms (OpenHarmony, for example) the kernel
+			// security module prevents modifying the timestamps of files
+			// that have been executed. Skip those files rather than
+			// aborting the test.
+			if os.IsPermission(err) {
+				log.Printf("resetFileStamps: skipping %s: %v", path, err)
+				return nil
+			}
+			return err
+		}
+		return nil
 	}
 	reset := func(path string) {
 		if err := filepath.Walk(path, chtime); err != nil {

@@ -24,6 +24,30 @@ func fixLongPath(path string) string {
 }
 
 func rename(oldname, newname string) error {
+	// A trailing slash on oldname requires oldname to be a directory:
+	// rename(2) never follows a symbolic link in the final component. The
+	// HarmonyOS kernel strips trailing slashes instead of failing with
+	// ENOTDIR, so enforce the POSIX/Linux semantics in userspace. On kernels
+	// with standard rename semantics this block is a no-op.
+	if runtime.IsOpenharmony && len(oldname) > 0 && oldname[len(oldname)-1] == '/' {
+		trimmed := oldname
+		for len(trimmed) > 1 && trimmed[len(trimmed)-1] == '/' {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		ofi, lerr := Lstat(trimmed)
+		switch {
+		case lerr == nil && !ofi.IsDir():
+			// A file or symlink: rename must not follow the final
+			// component, so a trailing slash is invalid.
+			return &LinkError{"rename", oldname, newname, syscall.ENOTDIR}
+		case lerr != nil && IsNotExist(lerr):
+			return &LinkError{"rename", oldname, newname, syscall.ENOENT}
+		case lerr != nil:
+			if pe, ok := lerr.(*PathError); ok && pe.Err == syscall.ENOTDIR {
+				return &LinkError{"rename", oldname, newname, syscall.ENOTDIR}
+			}
+		}
+	}
 	fi, err := Lstat(newname)
 	if err == nil && fi.IsDir() {
 		// There are two independent errors this function can return:
