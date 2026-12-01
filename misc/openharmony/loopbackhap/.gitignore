@@ -10,3 +10,9 @@ node_modules/
 .clangd
 .clang-format
 .DS_Store
+
+# 预编译的 c-shared 探针（构建产物，构建方式见 README §in-process）
+entry/libs/
+
+# DevEco 生成的本地 clang-tidy 配置
+.clang-tidy

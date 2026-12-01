@@ -5,6 +5,8 @@
   "main": "",
   "author": "",
   "license": "",
-  "dependencies": {}
+  "dependencies": {
+    "libapprun.so": "file:./src/main/cpp/types/libapprun"
+  }
 }
 

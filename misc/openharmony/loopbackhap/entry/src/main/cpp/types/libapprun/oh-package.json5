@@ -1,0 +1,6 @@
+{
+  "name": "libapprun.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "App-domain test runner for the OHOS Go toolchain"
+}

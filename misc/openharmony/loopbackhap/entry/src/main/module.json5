@@ -28,6 +28,16 @@
     ],
     "abilities": [
       {
+        "name": "AppRunAbility",
+        "srcEntry": "./ets/entryability/AppRunAbility.ets",
+        "description": "$string:AppRunAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:AppRunAbility_label",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true
+      },
+      {
         "name": "LoopProbeAbility",
         "srcEntry": "./ets/entryability/LoopProbeAbility.ets",
         "description": "$string:LoopProbeAbility_desc",

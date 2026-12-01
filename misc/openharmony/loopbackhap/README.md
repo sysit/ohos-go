@@ -1,9 +1,10 @@
 # loopbackhap —— 应用域的权限边界探针
 
-这个夹具回答**两个**都只能靠「换个权限域再问一次」才能回答的问题：
+这个夹具回答**三个**都只能靠「换个权限域再问一次」才能回答的问题：
 
 1. 应用域能不能 bind/listen `127.0.0.1`？（`LoopProbeAbility`）
 2. 应用域能不能读到系统 CA 根？（`CertProbe`，见下半篇）
+3. 应用域能不能 **exec 一个落地在应用数据目录的测试二进制**？（`AppRunAbility`，见 §3）
 
 两个问题的共同形状：**同一个操作，`sh` 域失败、应用域成功** ——
 所以「设备上做不到」这个结论在只观察过 `sh` 域时是不成立的。
@@ -210,3 +211,188 @@ SA lstat /etc                 -> code=13900012 Permission denied   ← 但 A 读
 - `hdc shell` 读不到应用沙箱（`/data/app/el2/...`），所以结果通道只能是 `hilog`。
 - 视觉上它就是个白屏/无窗口应用 —— 这是故意的，见 `entry/src/main/ets/pages/Index.ets`
   的注释：加 UI 只会多一条与结论无关、却可能失败的路径。
+
+
+---
+
+## 问题三：应用域能不能 exec 一个测试二进制？（AppRunAbility + libapprun.so）
+
+**问题**：B 层 22 个 FAIL 里 17 个是环回类，已证是 `sh` 域限制。能不能把**测试二进制**送进
+应用进程去跑？`go test` 的 `-exec` 需要一个"能跑二进制"的载体，而 HAP 里没有现成的 exec API。
+
+**载体**：
+
+```
+host                                   app process (o:r:debug_hap:s0, uid 2002007x)
+apprun ──TCP (10.0.2.2 / hdc rport)──▶ AppRunAbility ──NAPI──▶ libapprun.so
+                                                     │ 收 argv 帧 + ELF 帧
+                                                     │ 写 filesDir/apprun/<name>、chmod 755
+                                                     └─ fork/exec，stdout/stderr 接回 socket
+```
+
+- `entry/src/main/cpp/apprun.cpp`：NAPI 模块，导出 `run(host, port, destDir, fileName)`；
+  worker 线程连回宿主，收 **argv 帧 + ELF 帧**（各 8 字节大端长度前缀），落地、`fork/exec`、
+  退出码用 `\x00APPEXIT:<code>\n` 尾标回传。
+- `entry/src/main/ets/entryability/AppRunAbility.ets`：无窗口 ability，从 `aa start --ps` 取
+  `apprunHost` / `apprunPort` / `apprunName`，调 `apprun.run(...)`（`onCreate` 与 `onNewWant` 都要）。
+- 宿主工具 `misc/openharmony/apprun`：
+
+  ```bash
+  cd misc && ../bin/go build -o /tmp/apprun ./openharmony/apprun   # 或 go run
+  export PATH="$OHOS_SDK/toolchains:$PATH"
+  /tmp/apprun -debug -target 127.0.0.1:5555 ./some.test -test.v
+  /tmp/apprun -system-sh        # 诊断模式：不传二进制，跑应用域的 exec 探针
+  ```
+
+  默认让设备连 `10.0.2.2:P`（模拟器的宿主 NAT 地址，不需要 hdc 状态）；真机走 USB 时加 `-rport`，
+  工具会做 `hdc rport tcp:P tcp:P` 让设备连 `127.0.0.1:P`（hdc 的 `fport rm` 有时删不掉
+  反向规则，属于 hdc 的毛病，不碍事）。
+
+**构建注意**：`hvigorw assembleHap` 需要 `DEVECO_SDK_HOME=$DEVECO/sdk` 与 `JAVA_HOME=$DEVECO/jbr/Contents/Home`
+（`PackageHap` 要 Java；macOS 的 `/usr/bin/java` 是桩）。原生模块用 SDK 自带的 CMake/ninja，`hvigorw` 会调。
+
+## 实测结果（2026-11-30，HarmonyOS 7.0 模拟器 `127.0.0.1:5555`）
+
+| 观测 | 值 |
+|---|---|
+| 应用进程身份 | `uid=20020077`，`/proc/self/attr/current` = `o:r:debug_hap:s0` |
+| 二进制落地 | `mode=100755`，`access(X_OK)=ok` |
+| `execv(应用数据里的二进制)` | **EACCES**（未签名、宿主 jar 自签**都一样**） |
+| `execv(/system/bin/toybox)` | **成功**（`id: bad uid 20020077`，toybox 不认识该 uid，但 exec 过了） |
+| 把 toybox **复制**到应用数据再 exec | **EACCES** |
+| `stat /bin/sh`、`/system/bin/sh` | 对 app 域 **EACCES**（连 stat 都不行） |
+
+**判读**：不是"应用域不能 exec"，是"**应用数据目录里的文件不能 exec**"——
+`app_data_file:file execute` 在 `debug_hap` 域被 SELinux 拒绝，签名不改变这一点
+（`/system/bin/toybox` 能跑，说明 exec 通道本身是通的）。
+
+**结论**：**"在 HAP 里跑 `go test`"在模拟器上不成立**；17 条环回 FAIL 仍是 `sh` 域载体限制。
+
+**真机（2026-12-01，`4VM0125513000074` / HED-AL00 / HarmonyOS 7.0.0.130，API 26）**：
+
+- `sh` 域：`/data/local/tmp` 里**任何**文件都不能 exec（未签名、宿主自签、从 `/system/bin` 复制的
+  toybox，全部 `Permission denied`/rc=126）；`/system/bin/toybox` 本身能跑。
+- HAP：未签名装不上（`code:9568320 error: no signature file`）；2026-12-01 晚用 DevEco 自动签名
+  为 `com.9bt.ohosloop` 生成 profile 后，`entry-default-signed.hap` **安装成功**。
+- **装上也仍然不能 exec**：app 域在 `o:r:debug_hap:s0`，`/system/bin/toybox` 能跑，但复制到 app
+  数据目录的同一二进制 `exec → EACCES`；宿主 `GOOHOS_SIGN` 自签的 Go 探针同样 EACCES。
+  ⇒ 本文的 exec 载体在这台设备上不成立（HAP 签名与二进制签名都改变不了）。
+- **in-process 探针全绿**（`--ps goprobe 1`）：`uid=20020301`；`net.Interfaces()` 返回 48 个接口，
+  `wlan0` MAC `42:4c:d8:6c:81:f3` 与 `ifconfig` 一致；`user.Current()` 兜底；
+  `127.0.0.1`/`[::1]` 环回 listen+dial+read+reply 全通。
+- 清掉装过的调试应用：`hdc -t 4VM0125513000074 uninstall com.9bt.ohosloop`。
+
+真机 `sh` 域其余实测（`/etc/ssl/certs`、`/sys/class/net` 不可读，`ifconfig` 能读 MAC）
+见 `docs/go-upgrade-guide.md` §4.5。
+
+## in-process 载体：不 exec，直接把 Go 装进应用进程
+
+exec 被拒不等于 app 域不可用：把 Go 代码编成 **c-shared `.so`**、放进 `entry/libs/arm64-v8a/`，
+由 NAPI `dlopen` 调用即可。本夹具带了 `libgoprobe.so`（源码 `misc/openharmony/goprobe/`）：
+
+```bash
+# 1) 编 c-shared 探针，拷进 HAP 的 libs
+OHOS_SDK=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony
+cd misc && GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1   CC="$OHOS_SDK/native/llvm/bin/clang --target=aarch64-linux-ohos --sysroot=$OHOS_SDK/native/sysroot -D__MUSL__"   ../bin/go build -buildmode=c-shared -o openharmony/loopbackhap/entry/libs/arm64-v8a/libgoprobe.so ./openharmony/goprobe
+# 2) 重新打包安装，然后
+hdc shell aa start -a AppRunAbility -b com.9bt.ohosloop --ps goprobe 1
+hdc shell hilog -x | grep GoProbe
+```
+
+模拟器 app 域实测（`127.0.0.1:5555`）一次输出里同时拿到：
+
+```
+uid=20020077
+net.Interfaces(): lo/eth0/wifi_eth/sit0/wlan0，eth0=52:54:00:12:34:56、wlan0=52:54:00:12:34:57
+net.InterfaceAddrs(): 127.0.0.1/8, 10.0.2.15/24, ::1/128, fe80::...
+user.Current(): 20020077/20020077//storage/Users/currentUser   ← os/user 兜底生效
+os.TempDir(): /data/storage/el2/base/cache
+loopback4: listen OK 127.0.0.1:40389; dial OK; read ping; reply pong
+loopback6: listen OK [::1]:37221;  dial OK; read ping; reply pong
+```
+
+⇒ 这验证了 net 的 MAC 改动与 `os/user` 兜底，也把"环回是 `sh` 域限制"升级为 Go 代码级证据。
+**它跑不了 `go test` 的测试二进制**（测试驱动要 exec），所以 B 层那 17 条环回 FAIL 不会因此消失。
+
+复现：
+
+```bash
+/tmp/apprun -system-sh      # 一条命令复现上表：uid/上下文/toybox 直跑 vs 复制到 app 数据
+```
+
+细节与对测试计划的影响见 `docs/ohos-full-test-plan.md` §5.13。
+
+---
+
+## 拿到 debug profile 之后：真机装包与验证清单
+
+需要的东西只有一个：**绑定 `com.9bt.ohosloop` + 真机 UDID 的华为 debug profile**。
+本机 `~/.ohos/config` 里已有的 profile 都绑在别的 bundle 上，不能复用（复用会顶掉用户自己装的应用）。
+
+### 1. 生成签名（DevEco，人工/账号步骤）
+
+1. 用 DevEco 打开 `misc/openharmony/loopbackhap`，Project Structure → Signing Configs →
+   勾选 **Automatically generate signature**（登录华为账号，真机已连接）；
+2. 确认 `~/.ohos/config/` 下出现 `default_<工程名>_*.p12/.cer/.p7b`（本次是
+   `default_loopbackhap_….{p12,cer,p7b}`），且 profile 的 `bundle-name` 是 `com.9bt.ohosloop`、
+   `debug-info.device-ids` 含本机 UDID（`hdc -t 4VM... shell bm get -u` 核对）；
+3. DevEco 会把 `signingConfigs` 写进 `build-profile.json5`（含本机路径与加密凭据）。
+   **这段是本机信息，不要提交**：本仓库把它留在未修改状态，需要重新签名时在 DevEco 里
+   Project Structure → Signing Configs 重新勾选一次即可（材料仍在 `~/.ohos/config`）。
+
+### 2. 构建 + 安装
+
+```bash
+DEVECO=/Applications/DevEco-Studio.app/Contents
+export PATH="$DEVECO/tools/node/bin:$DEVECO/jbr/Contents/Home/bin:$PATH"
+export DEVECO_SDK_HOME="$DEVECO/sdk" JAVA_HOME="$DEVECO/jbr/Contents/Home"
+
+# libgoprobe.so 是构建产物（entry/libs/ 已 gitignore），先编一次
+OHOS_SDK=$DEVECO/sdk/default/openharmony
+cd misc && GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1 \
+  CC="$OHOS_SDK/native/llvm/bin/clang --target=aarch64-linux-ohos --sysroot=$OHOS_SDK/native/sysroot -D__MUSL__" \
+  ../bin/go build -buildmode=c-shared -o openharmony/loopbackhap/entry/libs/arm64-v8a/libgoprobe.so ./openharmony/goprobe
+
+cd ../misc/openharmony/loopbackhap
+"$DEVECO/tools/hvigor/bin/hvigorw" --mode module -p product=default -p buildMode=debug assembleHap --no-daemon
+ls entry/build/default/outputs/default/*.hap     # 配了签名后应有 entry-default-signed.hap
+hdc -t 4VM0125513000074 install -r entry/build/default/outputs/default/entry-default-signed.hap
+```
+
+### 3. 验证 A：in-process（MAC / user / 环回，不需要 exec）
+
+```bash
+hdc -t 4VM0125513000074 shell 'hilog -r'
+hdc -t 4VM0125513000074 shell 'aa start -a AppRunAbility -b com.9bt.ohosloop --ps goprobe 1'
+hdc -t 4VM0125513000074 shell 'hilog -x' | grep GoProbe
+```
+
+期望（与模拟器同形）：`uid=200202xx`；`interfaces` 含 `wlan0` 的 MAC；`user` 走兜底；
+`loopback4/6` 都是 `listen OK … dial OK; read ping; reply pong`。
+
+### 4. 验证 B：app 域 exec（决定“测试二进制”载体能不能成立）
+
+```bash
+export PATH="$OHOS_SDK/toolchains:$PATH"
+/tmp/apprun -rport -target 4VM0125513000074 -system-sh
+```
+
+判读：
+
+- `/system/bin/toybox -> exit 1`（能跑）但 `…/files/apprun/toybox -> exit 127`
+  ⇒ 真机 app 域也拒绝 exec 应用数据文件（与模拟器同），“跑测试二进制”这条路在本机不成立；
+  **2026-12-01 晚实测：签名 HAP 装好后这条结论不变**（`o:r:debug_hap:s0`，仍是 EACCES）；
+- 两者都能跑 ⇒ **真机 app 域 exec 可用**，接着用
+  `/tmp/apprun -rport -target 4VM0125513000074 ./strings.test -test.v`
+  （先 `go test -c` 编一个）验证输出/退出码回传，再谈把 `runtests.sh` 接上 app 域。
+
+> `-rport` 走 `hdc rport`（USB 真机必需）。hdc 的 `fport rm` 删反向规则不可靠，跑完用
+> `hdc kill -r && hdc tconn 4VM0125513000074` 清一下即可（或忽略，规则随 hdc 重启消失）。
+> 若 `rport` 不通（例如 hdc 版本问题），改用 `-host <宿主在设备侧可达的 IP>`（同一 Wi-Fi 时用 Mac 的局域网 IP），
+> 工具会跳过 `rport` 直接让应用连过去。
+
+### 5. 清理
+
+```bash
+hdc -t 4VM0125513000074 shell 'aa force-stop com.9bt.ohosloop'
+```

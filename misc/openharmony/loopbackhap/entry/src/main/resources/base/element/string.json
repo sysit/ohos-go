@@ -9,6 +9,14 @@
       "value": "探针 ability"
     },
     {
+      "name": "AppRunAbility_desc",
+      "value": "应用域测试执行器：在应用进程里 fork/exec 测试二进制"
+    },
+    {
+      "name": "AppRunAbility_label",
+      "value": "AppRun"
+    },
+    {
       "name": "LoopProbeAbility_label",
       "value": "LoopProbe"
     },
