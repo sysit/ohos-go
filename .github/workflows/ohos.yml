@@ -37,16 +37,18 @@ jobs:
       fail-fast: false
       matrix:
         # 两个宿主都实测过：ubuntu = linux/amd64（在 172.16.1.238 上验的），
-        # macos-14 = darwin/arm64（发布 tarball 的那个宿主）。
+        # macos = darwin/arm64（发布 tarball 的那个宿主）。
         # 加宿主不是为了覆盖率好看 —— delta 里有宿主相关的分支（cmd/dist 的自举、
         # misc 包装、AR 的形态），单宿主看不出来。
         #
         # 两个都**写死版本**，不用 -latest：ubuntu-latest 从 2026-10-19 起迁到
         # Ubuntu 26，宿主 OS 一旦静默漂移，红的是环境不是代码且无人提醒。
         # 2026-10-11 显式升到 26.04（roadmap ⑩.3）：同日在 26.04 上重量了 A 层基线，
-        # 数字见 roadmap §⑥——别只改版本号不重量基线。macos-14 本来就是写死的，
-        # 两格对称。
-        os: [ubuntu-26.04, macos-14]
+        # 数字见 roadmap §⑥——别只改版本号不重量基线。
+        # 2026-12-01：GitHub 下线了 macos-14 标签（annotation:
+        # "configuration 'macos-14-arm64-us-default' is not supported"，宿主 job 0s 秒死、
+        # 连带整轮夜间 run cancelled 三天）→ 升 macos-15（同 arm64，runner-images 在役）。
+        os: [ubuntu-26.04, macos-15]
     steps:
       - uses: actions/checkout@v7
 
@@ -195,7 +197,7 @@ jobs:
       # 包装的防线在 guide §6.7（手装时带 -trimpath + 打 tarball 前手工查整棵 bin/）。
       #
       # 不验成员名（`--transform`）：`bin/go` 按自身位置推 GOROOT，目录叫什么都不影响。
-      # 顺带避开 BSD tar 没有 `--transform` 这件事（macos-14 那一格）。
+      # 顺带避开 BSD tar 没有 `--transform` 这件事（macos 那一格）。
       - name: 打包自检
         run: |
           set -eu
