@@ -6,10 +6,11 @@
 
 // HarmonyOS ELF code signing.
 //
-// OpenHarmony (HarmonyOS) refuses to execute an unsigned ELF binary from the
-// writable filesystem. The signature is produced by binary-sign-tool, which
-// ships with the OHOS SDK (device-side, found through PATH; host-side it is
-// toolchains/lib/binary-sign-tool.jar).
+// OpenHarmony (HarmonyOS) enforces an execution policy on writable
+// filesystems; on the devices tested even a signed ELF is refused under an
+// app's data directory or /data/local/tmp. The signature is produced by
+// binary-sign-tool, which ships with the OHOS SDK (device-side, found through
+// PATH; host-side it is toolchains/lib/binary-sign-tool.jar).
 //
 // This package carries the device-side half: the host-side half is a shell
 // script (misc/openharmony/sign.sh) because it needs a JVM and an SDK path.

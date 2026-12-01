@@ -9,7 +9,8 @@
 #	runtests.sh --toolchain DIR  换一棵树跑（验收交付物：解包出来的 tar）
 #	runtests.sh -o DIR           换结果目录（默认 ohos-test-results）
 #	runtests.sh --selftest       只验「跳过判据」，不碰设备
-#	runtests.sh --sign           产物在宿主侧自签名（真机 sh 域要求）
+#	runtests.sh --sign           产物在宿主侧自签名（供检查签名的域/构建；
+#	                             商用真机的 sh 域仍拒绝 exec，见 guide §4.5）
 #
 # 默认给 go test 加 -short。**这不是偏好，是设备物理上跑不动**：4GB guest 装不下
 # 那些「按平台位数模拟海量条目」的测试。2026-09-21 实测 archive/zip 的

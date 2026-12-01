@@ -15,15 +15,18 @@ import (
 	"cmd/internal/codesign"
 )
 
-// HarmonyOS refuses to execute an unsigned ELF binary from a writable
-// filesystem. Two signing paths exist:
+// HarmonyOS enforces an execution policy on writable filesystems: on the
+// devices tested, a binary under an app's data directory or /data/local/tmp
+// is refused even when it is signed. Signing is still needed by domains that
+// check the signature (and by HAP content), so two signing paths exist:
 //
 //   - On a HarmonyOS host (a self-hosted toolchain, or the toolchain running
 //     in an hdc shell) codesign.SignElf calls the device's binary-sign-tool.
 //   - On a cross-compiling host, GOOHOS_SIGN=1 makes the go command run the
 //     OHOS SDK's host-side binary-sign-tool.jar (a JVM program) over the
-//     linked output. That is what lets a binary cross-compiled on macOS or
-//     Linux run in a real device's shell domain.
+//     linked output. This does NOT unlock a commercial device's sh domain:
+//     it refuses to exec any file under /data/local/tmp, signed or not (see
+//     docs/go-upgrade-guide.md §4.5).
 //
 // Signing happens after updateBuildID, so the signature covers the final
 // build ID and does not need the ".codesign" exclusion that a link-time

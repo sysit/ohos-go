@@ -10,9 +10,11 @@
 #	OHOS_HDC	path to hdc (default: hdc, i.e. expected on PATH)
 #	OHOS_TARGET	hdc -t target (default: 127.0.0.1:5555, the emulator)
 #			The real device 4VM0125513000074 is a commercial
-#			("undebuggable") build whose sh domain cannot exec
-#			binaries under /data/local/tmp, so the emulator is the
-#			default. See docs/go-upgrade-guide.md §4.2.
+#			build whose sh domain cannot exec any file under
+#			/data/local/tmp (signed or not), so the emulator is the
+#			default. See docs/go-upgrade-guide.md §4.5.
+#	OHOS_SIGN	1 = sign a temp copy before pushing (sign.sh); does
+#			not unlock the sh domain above.
 #
 # Run from the repository root of the ohos-go fork.
 
@@ -33,9 +35,9 @@ shift
 name=$(basename "$bin")
 
 # OHOS_SIGN=1 self-signs a copy of the binary before pushing. Commercial
-# devices refuse to exec an unsigned ELF under /data/local/tmp; emulators do
-# not care. Signing the build output in place would poison caches, so sign a
-# copy.
+# devices refuse to exec ANY file under /data/local/tmp, signed or not; the
+# flag is for domains/builds that do check a signature. Signing the build
+# output in place would poison caches, so sign a copy.
 if [ "${OHOS_SIGN:-0}" != "0" ] && [ -n "${OHOS_SIGN:-}" ]; then
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT

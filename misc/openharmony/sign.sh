@@ -1,6 +1,10 @@
 #!/bin/sh
-# sign.sh self-signs an OpenHarmony ELF binary on the host, so that it can be
-# executed on a device that refuses unsigned binaries.
+# sign.sh self-signs an OpenHarmony ELF binary on the host.
+#
+# A signature is necessary where the target checks it, but it is not
+# sufficient: HarmonyOS 7.0 refuses exec from /data/local/tmp and from app
+# data directories regardless (verified on HED-AL00, see
+# docs/go-upgrade-guide.md §4.5).
 #
 #	sign.sh file.so            # sign in place
 #	OHOS_SIGN_JAR=... sign.sh f
@@ -8,11 +12,9 @@
 # The tool is the OHOS SDK's host build, toolchains/lib/binary-sign-tool.jar.
 # It needs a JVM: JAVA_HOME, or DevEco Studio's bundled JBR, is used.
 #
-# Why this exists: HarmonyOS's kernel security policy rejects exec of an
-# unsigned ELF from a writable filesystem, and the hdc shell domain of a
-# commercial device refuses binaries under /data/local/tmp. Signing on the
-# host makes a cross-compiled artifact runnable there without a self-hosted
-# toolchain. See docs/ohos-1.26.7-review.md §3.1.
+# Why this exists: binaries built with GOOHOS_SIGN=1 (or signed by this
+# script) satisfy domains that do enforce a signature, and are the form the
+# device-side toolchain produces. See docs/ohos-1.26.7-review.md §3.1.
 set -eu
 
 if [ $# -lt 1 ]; then

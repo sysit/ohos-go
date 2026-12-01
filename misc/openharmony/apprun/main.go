@@ -5,8 +5,12 @@
 // Command apprun runs a cross-compiled OpenHarmony binary inside an
 // application process (the "app domain") instead of in the hdc shell domain.
 //
-//	runtests.sh --domain=app   uses this automatically through the -exec wrapper
 //	apprun [flags] ./prog.test -test.v
+//
+// Caveat: HarmonyOS 7.0's app domain refuses to exec a binary written to the
+// app's data directory, even when the HAP and the binary are signed (verified
+// on HED-AL00, 2026-12-01). This tool only works where the policy allows it;
+// use misc/openharmony/goprobe to run Go code in-process instead.
 //
 // The transport is a TCP connection from the app back to this process. The
 // app's native module (misc/openharmony/loopbackhap/entry/src/main/cpp/
@@ -16,8 +20,8 @@
 //
 // The point is the domain: the hdc shell domain (u:r:sh:s0, uid 2000) cannot
 // bind loopback ports or read several system paths, while an application
-// process (u:r:app:s0, uid 200200xx) can. See docs/ohos-full-test-plan.md §5.3
-// and §4.4 of docs/go-upgrade-guide.md.
+// process (u:r:app:s0, uid 200200xx) can — subject to the exec caveat above.
+// See docs/ohos-full-test-plan.md §5.3 and §4.5 of docs/go-upgrade-guide.md.
 package main
 
 import (
