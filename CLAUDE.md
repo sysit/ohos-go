@@ -4,10 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-A fork of the Go toolchain (`golang/go`) that adds **OpenHarmony (OHOS)** as a supported platform. It is a full Go source tree, not a Go module. `VERSION` tracks the upstream release it is based on (currently `go1.27.4-ohos`).
+A fork of the Go toolchain (`golang/go`) that adds **OpenHarmony (OHOS)** as a supported platform. It is a full Go source tree, not a Go module. `VERSION` tracks the upstream release it is based on (currently `go1.27.5-ohos`).
 
 Branches:
-- `main` — the default branch and active OHOS tree (upstream `go1.27.4` + OHOS delta); development happens here (since 2026-09-25)
+- `main` — the default branch and active OHOS tree (upstream `go1.27.5` + OHOS delta); development happens here (since 2026-09-25)
 - `ohos-1.27-base` — the go1.27 development branch; an ancestor of `main` kept as history (v1.27.1-beta1/beta2/ohos were cut from it)
 - `release-branch.go1.26` — the previous code generation (upstream go1.26.5 + OHOS delta, `VERSION` = `go1.26.5`), kept as history; the authoritative OHOS delta is `git diff <current upstream tag> main`. Note the fork's *released* lineage is shorter: before `v1.27.1-*` the only published points are `v1.24.5` (stable) and `v1.26.5-beta1` (prerelease), cut on `star4277/ohos-go` — see "Git remote state" below
 
