@@ -1761,8 +1761,8 @@ func raceDetectorSupported(goos, goarch string) bool {
 		return goarch == "amd64" || goarch == "arm64"
 	case "freebsd", "netbsd", "windows":
 		return goarch == "amd64"
-	case "openharmony":
-		return goarch == "arm64"
+	// openharmony has no case on purpose: no -race support (39-bit VMA). Keep this
+	// copy identical to platform.RaceDetectorSupported; TestRaceDetectorSupported pins it.
 	default:
 		return false
 	}

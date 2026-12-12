@@ -137,7 +137,7 @@ The `.claude/skills/merge-upstream/` skill is the executable summary of that pla
 
 This clone is a **partial clone** (`blob:none` promisor) of the fork. The fork's history descends from `star4277/ohos-go` — the repo where its pre-`v1.27.1` releases were cut (`v1.24.5` stable, `v1.26.5-beta1` prerelease); both of those tags are still ancestors of `main` here, and both `star4277/ohos-go` and the current `sysit/ohos-go` exist as separate repos today (hence the `star4277` references the docs used to carry).
 
-The `upstream` remote points at `https://github.com/golang/go.git` and its tags **are fetched** (387 of them, through `go1.27.4`); `git fetch upstream tag <tag>` is only needed for something newer. Fork tags so far: `v1.24.5`, `v1.26.5-beta1`, `v1.27.1-beta1`, `v1.27.1-beta2`, `v1.27.1-ohos`, `v1.27.2-ohos-beta1`. The pre-flight section of the merge skill assumes this.
+The `upstream` remote points at `https://github.com/golang/go.git` and its tags **are fetched** (388 of them, through `go1.27.5`); `git fetch upstream tag <tag>` is only needed for something newer. Fork tags so far: `v1.24.5`, `v1.26.5-beta1`, `v1.27.1-beta1`, `v1.27.1-beta2`, `v1.27.1-ohos`, `v1.27.2-ohos-beta1`, `v1.27.4-ohos`. The pre-flight section of the merge skill assumes this.
 
 ## Tooling notes
 

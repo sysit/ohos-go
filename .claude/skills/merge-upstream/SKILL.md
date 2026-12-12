@@ -15,7 +15,7 @@ description: Merge a newer upstream Go release tag into the OpenHarmony branch o
 # upstream remote —— 已配好（远端名 upstream → github.com/golang/go）；这行只是幂等保险
 git remote -v | grep -q 'upstream.*golang/go' || git remote add upstream https://github.com/golang/go.git
 
-# 上游 tag —— 本仓库是 blob:none 部分克隆，tag 要抓（当前本地已有 go1.27.0–go1.27.4）
+# 上游 tag —— 本仓库是 blob:none 部分克隆，tag 要抓（当前本地已有 go1.27.0–go1.27.5）
 git tag -l "go1.2*"
 git fetch upstream --tags                 # 全量；重，一般用下面单抓
 git fetch upstream tag <新上游tag>         # 取单个 tag（更快）。注意上游主干是 master，不是 main
@@ -23,7 +23,7 @@ git fetch upstream tag <新上游tag>         # 取单个 tag（更快）。注�
 
 确认三件事再动手：
 
-1. `git rev-parse <旧上游tag>` 能解析（当前的 OHOS 基线 —— **现在是 `go1.27.4`**）
+1. `git rev-parse <旧上游tag>` 能解析（当前的 OHOS 基线 —— **现在是 `go1.27.5`**）
 2. `git rev-parse <新上游tag>` 能解析（目标）
 3. 工作区干净 —— 合并中途夹带未提交改动会让 delta 校验失效
 
@@ -49,7 +49,7 @@ git diff <旧上游tag> <OHOS-HEAD> -- <file> > /tmp/ohos-$(echo <file> | tr / _
 ```
 
 同时记下 delta 的**分类清单**：feature / test-adaptation / build / docs 各多少文件、多少行，
-结束时对账（2026-11-30 基线：194 文件 / 12.5k 行，go1.27.4）。新出现的文件必须能归入某一类；
+结束时对账（2026-12-12 基线：216 文件 / +12848 −453，go1.27.5）。新出现的文件必须能归入某一类；
 归不进去的「顺手改」要么删掉，要么在提交信息里写清理由 —— **delta 的每一行都是永久的合并成本**。
 
 ## 2. 合并与冲突分类
@@ -82,6 +82,10 @@ git diff --name-only --diff-filter=U              # 必须为空
 git diff <新上游tag> HEAD --stat                  # 与第 1 步的 --stat 对账
 git diff <新上游tag> -- src/runtime/os_linux.go   # 应只剩 OHOS musl hunks
 git diff <新上游tag> -- src/internal/platform/zosarch.go   # openharmony 条目还在
+
+比 numstat 更硬的一道：**增删行逐字对比**（numstat 相同只说明行数一样）。把每个 delta 文件的
+`+/-` 行抽出来与合并前那份逐字比，只有「上游也改了的文件」才允许不同 —— 配方与它看不见的两件事
+（位置、语义）见 `docs/go-upgrade-guide.md` §3.7。
 ```
 
 某个文件的 diff 为**零** = 上游已原生实现，OHOS hunk 应删除（这是正确结果，不是漏改）。

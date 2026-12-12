@@ -25,6 +25,23 @@ func TestMustLinkExternal(t *testing.T) {
 	}
 }
 
+// TestRaceDetectorSupported verifies that the raceDetectorSupported helper
+// function matches internal/platform.RaceDetectorSupported. The two copies
+// drifted once: the dist copy said "supported" for openharmony/arm64 while the
+// go command's said "not supported", so "dist test" on an OHOS host would have
+// registered the whole race suite only to see every case fail to build.
+func TestRaceDetectorSupported(t *testing.T) {
+	for _, goos := range okgoos {
+		for _, goarch := range okgoarch {
+			got := raceDetectorSupported(goos, goarch)
+			want := platform.RaceDetectorSupported(goos, goarch)
+			if got != want {
+				t.Errorf("raceDetectorSupported(%q, %q) = %v; want %v", goos, goarch, got, want)
+			}
+		}
+	}
+}
+
 func TestRequiredBootstrapVersion(t *testing.T) {
 	testCases := map[string]string{
 		"1.22": "1.20",

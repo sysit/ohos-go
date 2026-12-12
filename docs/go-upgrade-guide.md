@@ -2,7 +2,7 @@
 
 本文档总结把上游 Go 新版本合并进 OpenHarmony 开发分支（`main`）的完整流程、关键要点、踩过的坑与验证方法。
 它最初写于 go1.24.5 → go1.26.5 那一轮（§6 的坑即出自那次合并），此后随 go1.27.1 更新过；
-**§4.2 / §6.7 / §6.8 是当前（go1.27.4）内容**，§6 其余小节保留为历史记录。后续升级（1.27.5、1.28）可直接复用本流程。
+**§4.2 / §6.7 / §6.8 是当前（go1.27.5）内容**，§6 其余小节保留为历史记录。后续升级（1.27.6、1.28）可直接复用本流程。
 
 ---
 
@@ -29,7 +29,7 @@
 ## 2. 合并流程总览
 
 ```
-1. 提取 OHOS delta（相对上一个上游 tag，当前是 go1.27.4）
+1. 提取 OHOS delta（相对上一个上游 tag，当前是 go1.27.5）
 2. 拉取上游目标版本 tag
 3. git merge tag（产生冲突）
 4. 分类冲突：
@@ -160,7 +160,28 @@ echo "$out" | awk -v m="$max" -v v="$refver" '$1==m && $2==v {print $3; exit}'  
 
 每轮升级记一张表，结束时对账：feature / test-adaptation / build / docs 各多少文件、多少行。
 **新出现的文件必须能归入某一类**；归不进去的"顺手改"要么删，要么在提交信息里写理由。
-行数可以因上游重构而变，但**分类构成**不应悄悄变化。当前基线（2026-11-30，go1.27.4）：194 文件 / 12.5k 行。
+行数可以因上游重构而变，但**分类构成**不应悄悄变化。当前基线（2026-12-12，go1.27.5）：
+**216 文件 / +12848 −453**（`git diff go1.27.5 main --numstat`）。它与上一版发布点
+（`git diff go1.27.4 v1.27.4-ohos`）**逐文件 numstat 相同** —— 11-30 记的「194 文件」是 review
+时的数，其后的签名、应用域载体等提交把 delta 补到了 216。
+
+**比 numstat 更硬的一道闸：增删行逐字对比**（2026-12-11 合并 go1.27.5 时用上的）。
+numstat 相同只说明行数一样；把每个 delta 文件的 `+/-` 行（去掉 `@@` 行号与文件头）
+抽出来，新旧两份逐字比，才能说明「内容没被悄悄改掉」：
+
+```bash
+git -c core.quotePath=false diff go1.27.4 v1.27.4-ohos --numstat | cut -f3 > /tmp/df.txt
+while IFS= read -r f; do
+  git -c core.quotePath=false diff go1.27.4 v1.27.4-ohos -- "$f" | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' > /tmp/h_old.txt
+  git -c core.quotePath=false diff go1.27.5 main -- "$f"            | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' > /tmp/h_new.txt
+  cmp -s /tmp/h_old.txt /tmp/h_new.txt || echo "内容变了: $f"
+done < /tmp/df.txt        # go1.27.5 这轮只报出 CLAUDE.md 与 VERSION，其余 214 个逐字相同
+```
+
+这道闸**看不见**两件事，看见了也得再查：**位置**（增删行一样但落到了别处 —— 只需人工看
+「delta 文件 ∩ 上游本轮改过的文件」那一小撮，go1.27.5 这轮是 `VERSION` 与
+`cmd/internal/obj/link.go` 两个）和**语义**（delta 一字未动，但它依赖的周围代码变了 ——
+这要靠 review，闸门替代不了）。
 
 ---
 
@@ -201,11 +222,19 @@ echo "$out" | awk -v m="$max" -v v="$refver" '$1==m && $2==v {print $3; exit}'  
 | net 的 MAC 来源 | `net/interface_table_openharmony.go` 改读 `getifaddrs` 的 AF_PACKET + NDK 兜底（`cgo_mac_openharmony.go`），配 7 个不变量测试（2026-11-30 **已移植**；`sh` 域按设计 SKIP；2026-12-01 已用 in-process `goprobe` 在模拟器/真机 app 域验证 MAC） |
 | 签名 / `PT_TLS` | `cmd/internal/codesign`（设备侧）+ `cmd/go` 的 `GOOHOS_SIGN=1`（宿主侧 jar 自签，`src/cmd/go/internal/work/sign.go`）+ `misc/openharmony/sign.sh`；`ld/elf.go` 的 `PT_TLS.p_offset` 用 `buildcfg.GOOS == "openharmony"` 收窄。**2026-11-30 已落地**：`.codesign` 段 + `PT_TLS filesz=0` + 模拟器可执行；**2026-12-01 真机边界**：签名不改变 `sh`/app 域的 exec 拒绝（§4.5） |
 
-### 4.2 能力实测结论（2026-09，go1.27.1）
+### 4.2 能力实测结论（2026-09 起；最近一次复验 2026-12-11，go1.27.5-ohos，14 项全过）
 
 设备：模拟器 `127.0.0.1:5555`（`HongMeng Kernel`/Linux 5.10.210，SDK clang 15.0.4）。
 夹具与执行包装在 `misc/openharmony/`：`ohosrun` 负责推送执行，其余每个目录一个能力。
 判定原则：**链接成功 ≠ 能力可用**，下表每行都附设备上的实测证据。
+
+**这张表每次发版都要在发布树上重跑，不能沿用上一轮的证据。** v1.27.4-ohos 的发布说明里，
+cgo 可执行 / c-shared / c-archive / plugin / `-asan` 这几行写的「本轮证据」其实出自合并当天那棵树，
+早于其后的 `tlsModelFor` 与签名两批改动 —— 发布时并没有重测。事后（2026-12-11）对已发布的
+交付物补测，14 项全过，结论没变，但**缺口本身是流程失误**：能力表是读者判断「能不能用」的依据，
+它必须对应交出去的那棵树。重跑清单就是 §7「能力验收夹具」那一组命令，外加两项 2026-12 新增的：
+`GOOHOS_SIGN=1` 签名后的二进制能启动；`GODEBUG=fips140=on|only` 下含 crypto 的程序能跑
+（上游每次 re-seal `lib/fips140` 之后尤其要跑 —— OHOS 的 `elffipsRelocs` 依赖链接器产物形状）。
 
 | 能力 | 结论 | 证据 / 备注 |
 |---|---|---|
@@ -389,7 +418,7 @@ Windows 上对应的是 `make.bat`；本仓库当前的开发/验证宿主是 ma
    `unknown reloc to ... : 105 (RelocType(105))`。务必 `go clean -cache`，
    或显式指向全新目录：`export GOCACHE=/tmp/gocache-fresh`。
 2. **开发目录与发布目录要分别构建**：仓库工作区（`~/projects/ohos-go`）和已装工具链
-   （`~/go1.27.1-ohos`，见 §6.7）各自构建一次；前者是源码树，后者才是下游消费的产物。
+   （`~/go1.27.5-ohos`，见 §6.7）各自构建一次；前者是源码树，后者才是下游消费的产物。
 3. **stringer 生成**：改 reloctype 后需用 stringer 重新生成 `reloctype_string.go`。
    仓库 GOROOT 未构建时 stringer 不可用，需在临时 module 中 `go install` 对应版本再拷回。
 4. **编辑器/工具写文件的编码**：必须是 UTF-8 无 BOM + LF，否则 gofmt 报奇怪错误。
@@ -446,9 +475,9 @@ OHOS 在 `go_test.go` 定义了 `goos`（= "openharmony" when IsOpenharmony）�
 发布目录（合并后的 `main`）只有源码，没有 `pkg/` 编译产物，`bin/` 下也没有 `go`。
 直接用它会报错。必须先 `./make.bash` 构建 —— macOS 上的等价流程见 §6.7。
 
-### 6.7 刷新 macOS 的已装工具链（`~/go1.27.1-ohos`）
+### 6.7 刷新 macOS 的已装工具链（`~/go1.27.5-ohos`）
 
-`~/go1.27.1-ohos` 是下游（v2rayHM 的 `scripts/build_*.sh` 默认 `OHOS_GO_ROOT`）实际使用的
+`~/go1.27.5-ohos` 是下游（v2rayHM 的 `scripts/build_*.sh` 默认 `OHOS_GO_ROOT`）实际使用的
 工具链。它不是 git 仓库，只是本仓库工作区的拷贝 + 一次 `make.bash`。源码改动后要这样刷：
 
 ```bash
@@ -458,6 +487,7 @@ rsync -a --delete \
   --exclude 'src/cmd/dist/dist' --exclude '.DS_Store' \
   --exclude '.claude/' --exclude 'CLAUDE.md' --exclude 'resume.sh' \
   --exclude '.ai-review/' \
+  --exclude '.gocache-*/' \
   --exclude 'ohos-test-results*' \
   --exclude 'misc/openharmony/loopbackhap/.hvigor/' \
   --exclude 'misc/openharmony/loopbackhap/.idea/' \
@@ -470,8 +500,8 @@ rsync -a --delete \
   --exclude 'misc/openharmony/loopbackhap/.clang-tidy' \
   --exclude 'misc/openharmony/loopbackhap/.clangd' \
   --exclude 'misc/openharmony/loopbackhap/local.properties' \
-  ./ ~/go1.27.1-ohos/
-cd ~/go1.27.1-ohos && rm -rf bin pkg
+  ./ ~/go1.27.5-ohos/
+cd ~/go1.27.5-ohos && rm -rf bin pkg
 cd src && GOTOOLCHAIN=local GOPROXY=off \
   GOROOT_BOOTSTRAP=/opt/homebrew/opt/go/libexec ./make.bash
 cd ../misc && ../bin/go build -trimpath -o ../bin/go_openharmony_arm64_exec ./go_openharmony_exec
@@ -505,6 +535,10 @@ cp ../bin/go_openharmony_arm64_exec ../bin/go_openharmony_amd64_exec
 - **`.ai-review/`**：本仓库的 review 工作目录（gitignored），**里面带内网 IP** ——
   `effective-config.env`、`codex-review.log` 等，进了发布树就是对外泄漏。同上：`.gitignore`
   挡仓库不挡 rsync。2026-12-01 实测首版 tar 漏了它，同批修正。
+- **`.gocache-*/`（tar 里是 `.gocache*`）**：构建缓存。在仓库根或装树里用
+  `GOCACHE=$PWD/.gocache-…` 跑过一次就会留下，**不在 `.gitignore` 里，rsync 也不读 `.gitignore`** ——
+  2026-12-10 合并 go1.27.5 时仓库根多出一个 898 MB 的 `.gocache-1275/`，当天刷新装树就被原样
+  带了进去。它在包里只占一两条条目，**只有字节数和验收第 6 条看得见**。
   > **`--exclude` 只挡「拷进去」，不挡「已经在那儿」。** `--delete` 默认不清被排除的路径
   > （排除项是受保护的），所以上一次同步漏进去的那份**会变成钉子户**：2026-09-23 实测，
   > 排除项加好之后 `local.properties` 照样在装好的树里，得手工 `rm` 一次。
@@ -539,7 +573,7 @@ cp ../bin/go_openharmony_arm64_exec ../bin/go_openharmony_amd64_exec
 只查 `bin/go` 时漏掉它的原因）：
 
 ```bash
-cd ~/go1.27.1-ohos
+cd ~/go1.27.5-ohos
 for f in bin/*; do [ -f "$f" ] || continue
   printf '%6s  %s\n' "$(strings "$f" | grep -cE '^/[^ ]*\.go$')" "$f"
 done        # 每一行都必须是 0
@@ -562,7 +596,7 @@ done        # 每一行都必须是 0
 >         -path './misc/openharmony/loopbackhap/entry/build' -prune -o
 >         -name local.properties -prune -o -type f -print )
 > diff <(find . "${prune[@]}" | LC_ALL=C sort) \
->      <(cd ~/go1.27.1-ohos && find . "${prune[@]}" | LC_ALL=C sort)
+>      <(cd ~/go1.27.5-ohos && find . "${prune[@]}" | LC_ALL=C sort)
 > ```
 > **空输出才算过。** 上面那条锚定 `pkg/` 的坑就是它抓出来的那类问题（11 个上游 testdata）。
 > 必须把 rsync 的排除项原样再排一遍 —— 不排就报 261 行，全是**故意不同步**的东西
@@ -573,9 +607,9 @@ done        # 每一行都必须是 0
 刷新后的三连验收：
 
 ```bash
-~/go1.27.1-ohos/bin/go version                       # go version go1.27.1-ohos darwin/arm64
-cd ~/go1.27.1-ohos/src && ../bin/go tool dist test -run=misc:execwrapper
-PATH="$HOME/go1.27.1-ohos/bin:$PATH" GOOS=openharmony GOARCH=arm64 ../bin/go test strings
+~/go1.27.5-ohos/bin/go version                       # go version go1.27.5-ohos darwin/arm64
+cd ~/go1.27.5-ohos/src && ../bin/go tool dist test -run=misc:execwrapper
+PATH="$HOME/go1.27.5-ohos/bin:$PATH" GOOS=openharmony GOARCH=arm64 ../bin/go test strings
 ```
 
 > **这条验收不会污染发布构建 —— 已实测排除。** 第二条的 `dist test` 会按 `toolenv()`
@@ -593,7 +627,7 @@ PATH="$HOME/go1.27.1-ohos/bin:$PATH" GOOS=openharmony GOARCH=arm64 ../bin/go tes
 **打之前必须先验「发布构建标志」真的在树里。** `cmd/dist` 有个 release 闸门
 （`build.go:1399-1405`）：`isRelease || GO_BUILDER_NAME != ""` 时注入
 `GOFLAGS=-trimpath -ldflags=-w -gcflags=cmd/...=-dwarf=false`。`isRelease`（`build.go:279`）
-判的是 goversion 以 `release.` 或 `go` 开头且不含 `devel` —— 所以 `VERSION` 是 `go1.27.1-ohos`
+判的是 goversion 以 `release.` 或 `go` 开头且不含 `devel` —— 所以 `VERSION` 是 `go1.27.5-ohos`
 （fork 的版本串，`VERSION` 第 1 行，见 roadmap ③）时**照样成立**，**但只在真正重新编译各工具时生效**。
 
 > **版本串的后缀是有雷区的**：`-ohos` 安全，但换成含 `beta` 的会让 `cmd/api` 翻成开发版语义
@@ -611,29 +645,30 @@ PATH="$HOME/go1.27.1-ohos/bin:$PATH" GOOS=openharmony GOARCH=arm64 ../bin/go tes
 > 且 `pkg/tool/darwin_arm64/{compile,link,asm,cgo}` 的 sha256 应与本仓库的一致。
 > 不符就 **`rm -rf bin pkg` 后重跑 `make.bash`**（强制全量，别指望增量自己发现）。
 
-命名 `<tag>-<宿主>`：`go1.27.1-ohos-beta2-darwin-arm64.tar.gz` / `...-linux-amd64.tar.gz`。
+命名 `<tag>-<宿主>`：`go1.27.5-ohos-darwin-arm64.tar.gz` / `...-linux-amd64.tar.gz`。
 **刻意不与官方 `go1.27.1.*` 同名**，免得装串。
 
-从 §6.7 刷出来的安装树打（推荐，成员名天然就是 `go1.27.1-ohos`，且开发脚手架已被 rsync 排掉）：
+从 §6.7 刷出来的安装树打（推荐，成员名天然就是 `go1.27.5-ohos`，且开发脚手架已被 rsync 排掉）：
 
 ```bash
-cd ~ && tar czf /tmp/go1.27.1-ohos-beta2-darwin-arm64.tar.gz \
-  --exclude='go1.27.1-ohos/ohos-test-results*' \
-  --exclude='go1.27.1-ohos/bin/openharmony_*' \
-  --exclude='go1.27.1-ohos/pkg/tool/openharmony_*' \
-  --exclude='go1.27.1-ohos/.ai-review' \
-  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/.idea' \
-  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/entry/.cxx' \
-  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/.clang-tidy' \
-  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/.clangd' \
-  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/oh_modules' \
-  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/entry/oh_modules' \
-  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/entry/libs' \
-  --exclude='go1.27.1-ohos/misc/openharmony/loopbackhap/entry/oh-package-lock.json5' \
+cd ~ && tar czf /tmp/go1.27.5-ohos-darwin-arm64.tar.gz \
+  --exclude='go1.27.5-ohos/ohos-test-results*' \
+  --exclude='go1.27.5-ohos/bin/openharmony_*' \
+  --exclude='go1.27.5-ohos/pkg/tool/openharmony_*' \
+  --exclude='go1.27.5-ohos/.ai-review' \
+  --exclude='go1.27.5-ohos/.gocache*' \
+  --exclude='go1.27.5-ohos/misc/openharmony/loopbackhap/.idea' \
+  --exclude='go1.27.5-ohos/misc/openharmony/loopbackhap/entry/.cxx' \
+  --exclude='go1.27.5-ohos/misc/openharmony/loopbackhap/.clang-tidy' \
+  --exclude='go1.27.5-ohos/misc/openharmony/loopbackhap/.clangd' \
+  --exclude='go1.27.5-ohos/misc/openharmony/loopbackhap/oh_modules' \
+  --exclude='go1.27.5-ohos/misc/openharmony/loopbackhap/entry/oh_modules' \
+  --exclude='go1.27.5-ohos/misc/openharmony/loopbackhap/entry/libs' \
+  --exclude='go1.27.5-ohos/misc/openharmony/loopbackhap/entry/oh-package-lock.json5' \
   --exclude='.DS_Store' \
-  go1.27.1-ohos
-(cd /tmp && shasum -a 256 go1.27.1-ohos-beta2-darwin-arm64.tar.gz \
-  | tee go1.27.1-ohos-beta2-darwin-arm64.tar.gz.sha256)
+  go1.27.5-ohos
+(cd /tmp && shasum -a 256 go1.27.5-ohos-darwin-arm64.tar.gz \
+  | tee go1.27.5-ohos-darwin-arm64.tar.gz.sha256)
 ```
 
 > **树要干净到什么程度才轮到 tar 的排除项**：§6.7 的 rsync 排除表是第一道闸，
@@ -641,6 +676,8 @@ cd ~ && tar czf /tmp/go1.27.1-ohos-beta2-darwin-arm64.tar.gz \
 > 2026-12-01 的首版 tar 就是在第一道漏了之后第二道也没有、靠验收第 6 条才抓回来的。
 > 另外清树要在打 tar **之前**手工做过一次（`rm -rf` 那几个目录）：
 > rsync 的 `--delete` 不会删已排除路径，tar 排除只挡「进包」，树里照样留着。
+> **打包前最后再 rsync 一次**：发布说明总是晚于上一次同步写出来的 —— v1.27.4-ohos 那次
+> 因此打了四遍，才让两份包里的文档与仓库同版。
 
 > **摘要必须在包的目录里用「相对文件名」生成**（2026-09-23 实测踩到）：写绝对路径的话
 > `.sha256` 里存的是 `/tmp/...` 或 `/opt/...`，而 release notes 让用户跑的是
@@ -658,7 +695,7 @@ cd ~ && tar czf /tmp/go1.27.1-ohos-beta2-darwin-arm64.tar.gz \
 
 **直接从源码树打（Linux 上常见，省一次 285 MB 的 rsync）**：树本身还带着 `.claude/`、
 `CLAUDE.md`、`resume.sh` 这些开发脚手架，**必须自己排**；且目录名是 `ohos-go` 不是
-`go1.27.1-ohos`，要用 GNU tar 的 `--transform` 改成员名（BSD tar 无此参数）：
+`go1.27.5-ohos`，要用 GNU tar 的 `--transform` 改成员名（BSD tar 无此参数）：
 
 > **这条配方只负责打包，不负责装 `_exec` 包装**（2026-09-24 补）：那一步在 Linux 上必须
 > 先在源树里做一遍，§6.7 的后半段照抄即可（`../bin/go build -trimpath -o ../bin/go_openharmony_arm64_exec
@@ -669,10 +706,11 @@ cd ~ && tar czf /tmp/go1.27.1-ohos-beta2-darwin-arm64.tar.gz \
 
 ```bash
 # 这台没有 / 上的空间，tar 落到 /opt（同一台机器上 df 挑大的那个盘）
-cd /root/ohos-go && tar czf /opt/go1.27.1-ohos-beta2-linux-amd64.tar.gz \
-  --transform='s,^\.$,go1.27.1-ohos,' --transform='s,^\./,go1.27.1-ohos/,' \
+cd /root/ohos-go && tar czf /opt/go1.27.5-ohos-linux-amd64.tar.gz \
+  --transform='s,^\.$,go1.27.5-ohos,' --transform='s,^\./,go1.27.5-ohos/,' \
   --exclude='./.git' --exclude='./.claude' --exclude='./CLAUDE.md' --exclude='./resume.sh' \
   --exclude='./.ai-review' \
+  --exclude='./.gocache*' \
   --exclude='./ohos-test-results*' --exclude='.DS_Store' \
   --exclude='./bin/openharmony_*' --exclude='./pkg/tool/openharmony_*' \
   --exclude='./misc/openharmony/loopbackhap/.hvigor' \
@@ -687,15 +725,15 @@ cd /root/ohos-go && tar czf /opt/go1.27.1-ohos-beta2-linux-amd64.tar.gz \
   --exclude='./misc/openharmony/loopbackhap/entry/build' \
   --exclude='./misc/openharmony/loopbackhap/local.properties' \
   .
-(cd /opt && sha256sum go1.27.1-ohos-beta2-linux-amd64.tar.gz \
-  | tee go1.27.1-ohos-beta2-linux-amd64.tar.gz.sha256)   # 相对名，同上
+(cd /opt && sha256sum go1.27.5-ohos-linux-amd64.tar.gz \
+  | tee go1.27.5-ohos-linux-amd64.tar.gz.sha256)   # 相对名，同上
 ```
 
 > `--transform` 那条**必须拆成两个**：只写 `^\./` 的话，`tar ... .` 产生的那个裸 `.`
 > 成员匹配不上，包里会多一条 `./` 成员（无害，但与另一份包形状不一致，比对时会误判）。
 
-- **解包后必须落到 `go1.27.1-ohos/`**（`tar` 的成员名就是它）。下游默认
-  `OHOS_GO_ROOT=$HOME/go1.27.1-ohos`，改名字等于多一步配置。
+- **解包后必须落到 `go1.27.5-ohos/`**（`tar` 的成员名就是它）。下游默认
+  `OHOS_GO_ROOT=$HOME/go1.27.5-ohos`，改名字等于多一步配置。
 - **`ohos-test-results*` 是唯一必须排的东西**（本仓库跑全量测试的落盘目录，约 29 MB ×N轮）。
   `.DS_Store` 是习惯性排除。**`pkg/openharmony_arm64_dynlink` 不用排** ——
   那只是 `-buildmode=shared` 能力测试的宿主产物，本树里根本没有（`pkg/` 只有 `include` 与 `tool`）。
@@ -711,15 +749,15 @@ cd /root/ohos-go && tar czf /opt/go1.27.1-ohos-beta2-linux-amd64.tar.gz \
 F=<tarball>
 # 1. 成员名。词汇表要和打包命令里的 --exclude 对齐 —— 只写几个显眼的词，
 #    「必须为空」证明的只是那几个词没进包，不是排干净了。
-tar tzf $F | grep -E 'ohos-test-results|\.DS_Store|\.hvigor|resume\.sh|^[^/]+/\.git/|local\.properties|/entry/build\.|/\.claude/|/CLAUDE\.md$|/openharmony_[a-z0-9_]+/|\.ai-review|\.idea/|\.cxx/|clang-tidy|clangd|oh_modules|entry/libs|oh-package-lock'  # 必须为空
-tar tzf $F | wc -l                                        # ≈17470（只随新增源码文件增长）；暴增说明排漏了
+tar tzf $F | grep -E 'ohos-test-results|\.DS_Store|\.hvigor|resume\.sh|^[^/]+/\.git/|local\.properties|/entry/build/|/\.claude/|/CLAUDE\.md$|^[^/]+/(bin|pkg/tool)/openharmony_[a-z0-9_]+/|\.ai-review|/\.gocache|\.idea/|\.cxx/|clang-tidy|clangd|oh_modules|entry/libs|oh-package-lock'  # 必须为空
+tar tzf $F | wc -l                                        # ≈17.5k（v1.27.4-ohos 实测 17514；只随新增源码文件增长）；暴增说明排漏了
 # 2. 字节数。这才是看得见「目标架构工具链缓存」的那把尺（见本节开头）。
-ls -lh $F                                                 # 69M；明显更大就是排漏了
+ls -lh $F                                                 # 70–73M；明显更大就是排漏了
 # 3. 两个 _exec 包装必须在包里。少了它们包仍能编能跑，只是下游的 go test
 #    再也不会落到设备上 —— 失败方式是完全静默的。
 tar tzf $F | grep -c 'go_openharmony_.*_exec$'            # 必须是 2
 mkdir -p /tmp/accept && tar xzf $F -C /tmp/accept
-A=/tmp/accept/go1.27.1-ohos
+A=/tmp/accept/go1.27.5-ohos
 $A/bin/go version                                         # 必须带 -ohos
 # 4. 整棵 bin/ 里没有构建机路径。判据是路径无关那条（§6.7 已否掉 grep "$(pwd)"：
 #    解包到别处之后它恒为 0），且要遍历整个 bin/ —— 只查 bin/go 会漏掉手装的包装。
@@ -876,7 +914,7 @@ gh pr create -R sysit/ohos-go --base main --head <分支> --title "..." --body-f
 
 | 项 | 值 |
 |---|---|
-| macOS 宿主（主开发机） | 仓库 `~/projects/ohos-go`；已装工具链 `~/go1.27.1-ohos`（§6.7）；bootstrap `GOROOT_BOOTSTRAP=/opt/homebrew/opt/go/libexec`（实测 go1.26.5） |
+| macOS 宿主（主开发机） | 仓库 `~/projects/ohos-go`；已装工具链 `~/go1.27.5-ohos`（§6.7）；bootstrap `GOROOT_BOOTSTRAP=/opt/homebrew/opt/go/libexec`（实测 go1.26.5） |
 | OHOS SDK | `/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony`（设成 `OHOS_SDK`） |
 | Linux 宿主 | `ssh root@172.16.1.238`（Debian 13，8 核）。树 `/root/ohos-go` 是 **rsync 拷贝、不是 git 仓库**；bootstrap `/usr/lib/go-1.25`（`golang-1.25-go`）；**没有 OHOS SDK**，所以只跑得到 A 层（宿主侧，基线 377 ok / 0 FAIL），cgo 与全部 openharmony 目标跑不了。同步源码用**锚定斜杠**的 `--exclude '/pkg/'`，写 `'pkg/'` 会排掉上游签入的 `src/cmd/api/testdata/src/pkg` 导致假红 |
 | 设备 | 模拟器 `127.0.0.1:5555`（aarch64，能 exec 测试二进制，全量设备测试落它）；商用真机 `4VM0125513000074` 的 `sh` 域拒绝 exec `/data/local/tmp` 下**任何**文件、app 域拒绝 exec 应用数据（签名 HAP 也一样），真机只能跑 in-process 探针（§4.5）。两台都是 **39 位 VMA**（决定 `-race` 开不开门，见 §4.2） |
