@@ -3,7 +3,7 @@
 ## 这是什么
 
 `golang/go` 的 fork，把 **OpenHarmony (OHOS)** 加成受支持的 `GOOS`。基线是上游
-**go1.27.4**（`VERSION` 文件是权威）。发布形态是**预编译树 + tag**，所以你不需要
+**go1.27.5**（`VERSION` 文件是权威）。发布形态是**预编译树 + tag**，所以你不需要
 `./make.bash`（那要 3 阶段自举，还要一个 go1.24.6+ 的 bootstrap）。
 
 本版本发布 **darwin/arm64** 与 **linux/amd64** 两个宿主 —— 两份都在各自宿主上全量
@@ -185,8 +185,8 @@ go clean -cache          # 或用新的 GOCACHE 目录
 
 验收结论（每种 buildmode、sanitizer、TLS、x509 的实际可用性）在
 `docs/go-upgrade-guide.md` **§4.2**，每条都附设备上的实测证据。
-已知问题清单见最近一份 release notes：`docs/ohos-release-notes-v1.27.2-ohos-beta1.md`
-（v1.27.4 的 notes 随发版新增为 `docs/ohos-release-notes-v1.27.4-ohos.md`）。
+已知问题清单见最近一份 release notes：`docs/ohos-release-notes-v1.27.5-ohos.md`
+（更早的版本：`…-v1.27.4-ohos.md`、`…-v1.27.2-ohos-beta1.md`、`…-v1.27.1-beta2.md`）。
 
 ## 上游跟进（这个移植怎么保鲜）
 

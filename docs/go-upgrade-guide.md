@@ -161,9 +161,11 @@ echo "$out" | awk -v m="$max" -v v="$refver" '$1==m && $2==v {print $3; exit}'  
 每轮升级记一张表，结束时对账：feature / test-adaptation / build / docs 各多少文件、多少行。
 **新出现的文件必须能归入某一类**；归不进去的"顺手改"要么删，要么在提交信息里写理由。
 行数可以因上游重构而变，但**分类构成**不应悄悄变化。当前基线（2026-12-12，go1.27.5）：
-**216 文件 / +12848 −453**（`git diff go1.27.5 main --numstat`）。它与上一版发布点
-（`git diff go1.27.4 v1.27.4-ohos`）**逐文件 numstat 相同** —— 11-30 记的「194 文件」是 review
-时的数，其后的签名、应用域载体等提交把 delta 补到了 216。
+**217 文件 / 约 12.9k 行**（`git diff go1.27.5 main --numstat`；行数含文档，会随文档改动小幅浮动，
+所以对账看的是**文件数与分类构成**）。合并提交（`e41e70d659`）上它是 216 文件 / +12848 −453，
+与上一版发布点（`git diff go1.27.4 v1.27.4-ohos`）**逐文件 numstat 相同** —— 合并没有增减任何
+OHOS hunk。216 → 217 是发版前新增的 `cmd/dist/build_test.go`（race 判定的对账测试，该文件原先与
+上游逐字相同）。11-30 记的「194 文件」则是 review 时的数，其后的签名、应用域载体等提交补到了 216。
 
 **比 numstat 更硬的一道闸：增删行逐字对比**（2026-12-11 合并 go1.27.5 时用上的）。
 numstat 相同只说明行数一样；把每个 delta 文件的 `+/-` 行（去掉 `@@` 行号与文件头）
@@ -405,7 +407,7 @@ GD 出现在需要它的地方、LE 出现在安全的地方，**由链接器决
 macOS / Linux 上直接用官方 go 做 bootstrap（`GOROOT_BOOTSTRAP` 指向它）：
 
 ```bash
-export GOROOT_BOOTSTRAP=/opt/homebrew/opt/go/libexec   # 本机实测是 go1.26.5；需 >= 1.24.6
+export GOROOT_BOOTSTRAP=/opt/homebrew/opt/go/libexec   # 本机实测是 go1.27.3（2026-12）；需 >= 1.24.6
 cd src && ./make.bash
 ```
 
@@ -914,7 +916,7 @@ gh pr create -R sysit/ohos-go --base main --head <分支> --title "..." --body-f
 
 | 项 | 值 |
 |---|---|
-| macOS 宿主（主开发机） | 仓库 `~/projects/ohos-go`；已装工具链 `~/go1.27.5-ohos`（§6.7）；bootstrap `GOROOT_BOOTSTRAP=/opt/homebrew/opt/go/libexec`（实测 go1.26.5） |
+| macOS 宿主（主开发机） | 仓库 `~/projects/ohos-go`；已装工具链 `~/go1.27.5-ohos`（§6.7）；bootstrap `GOROOT_BOOTSTRAP=/opt/homebrew/opt/go/libexec`（2026-12 实测 go1.27.3） |
 | OHOS SDK | `/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony`（设成 `OHOS_SDK`） |
 | Linux 宿主 | `ssh root@172.16.1.238`（Debian 13，8 核）。树 `/root/ohos-go` 是 **rsync 拷贝、不是 git 仓库**；bootstrap `/usr/lib/go-1.25`（`golang-1.25-go`）；**没有 OHOS SDK**，所以只跑得到 A 层（宿主侧，基线 377 ok / 0 FAIL），cgo 与全部 openharmony 目标跑不了。同步源码用**锚定斜杠**的 `--exclude '/pkg/'`，写 `'pkg/'` 会排掉上游签入的 `src/cmd/api/testdata/src/pkg` 导致假红 |
 | 设备 | 模拟器 `127.0.0.1:5555`（aarch64，能 exec 测试二进制，全量设备测试落它）；商用真机 `4VM0125513000074` 的 `sh` 域拒绝 exec `/data/local/tmp` 下**任何**文件、app 域拒绝 exec 应用数据（签名 HAP 也一样），真机只能跑 in-process 探针（§4.5）。两台都是 **39 位 VMA**（决定 `-race` 开不开门，见 §4.2） |
