@@ -1,0 +1,241 @@
+# Prebuilt toolchain release packaging.
+#
+# Triggered by a v*-ohos tag push or manual workflow_dispatch. Builds on the two
+# validated hosts (linux/amd64 and darwin/arm64) from a fresh checkout of the
+# tag, packages each tree per docs/go-upgrade-guide.md §6.7–6.8, and attaches
+# the tarball + .sha256 to the GitHub Release.
+#
+# Windows is not in the validation matrix (see docs/go-upgrade-guide.md §5.1;
+# the suite has no Windows host story), so no Windows package is built.
+#
+# Device-side validation (the B and C layers in docs/ohos-full-test-plan.md)
+# needs an emulator + hdc and cannot run on GitHub runners; it stays manual.
+# This workflow enforces the host-side release gates only: version string, no
+# build-tree paths in bin/, _exec wrappers present, forbidden members absent.
+name: release
+
+on:
+  push:
+    tags: ['v*-ohos']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (e.g. v1.27.5-ohos)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  GOTOOLCHAIN: local
+  GOPROXY: off
+
+jobs:
+  package:
+    name: package (${{ matrix.host }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            host: linux-amd64
+          - os: macos-15
+            host: darwin-arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      # Bootstrap must be >= go1.24.6. No actions/cache for GOCACHE: a stale
+      # cache drifts reloc enum numbering and breaks linking (see ohos.yml).
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.25.x'
+          cache: false
+
+      - name: Rebuild toolchain
+        run: |
+          cd src
+          GOROOT_BOOTSTRAP="$(go env GOROOT)" ./make.bash
+
+      # Ordinary make.bash does not install the -exec wrappers (goos == gohostos
+      # makes wrapperPathFor return ""), so install them here. -trimpath is
+      # mandatory or the wrappers embed the build tree path (§6.7).
+      - name: Install -exec wrappers
+        run: |
+          set -eu
+          cd misc
+          ../bin/go build -trimpath -o ../bin/go_openharmony_arm64_exec ./go_openharmony_exec
+          cp ../bin/go_openharmony_arm64_exec ../bin/go_openharmony_amd64_exec
+
+      - name: Verify release build
+        run: |
+          set -eu
+          v=$(./bin/go version)
+          echo "$v"
+          case "$v" in
+          *-ohos*) ;;
+          *)
+            echo "::error::version string missing -ohos: $v"
+            exit 1
+            ;;
+          esac
+          grep -qx 'GOTOOLCHAIN=local' go.env || {
+            echo "::error::go.env is missing GOTOOLCHAIN=local"
+            exit 1
+          }
+          dirty=0
+          for f in bin/*; do
+            [ -f "$f" ] || continue
+            b="${f#bin/}"
+            if [ -n "$GITHUB_WORKSPACE" ] && strings "$f" | grep -qF "$GITHUB_WORKSPACE"; then
+              echo "::error::$b contains the build-tree path"
+              dirty=1
+            fi
+            n=$(strings "$f" | grep -cE '^/[^ ]*\.go$' || true)
+            if [ "$n" != 0 ]; then
+              echo "::error::$b has $n absolute .go path strings"
+              dirty=1
+            fi
+          done
+          [ "$dirty" = 0 ] || exit 1
+
+      - name: Host tests
+        run: |
+          set -eu
+          cd src
+          ../bin/go test -count=1 \
+            ./cmd/dist \
+            ./internal/platform \
+            ./internal/testenv \
+            ./cmd/internal/objabi \
+            ./cmd/internal/obj/arm64 \
+            ./cmd/internal/obj/x86 \
+            ./cmd/link/internal/ld \
+            ./cmd/go/internal/work \
+            ./cmd/go/internal/load
+          cd ../misc
+          ../bin/go test -count=1 ./go_openharmony_exec
+
+      - name: Stage and package
+        run: |
+          set -eu
+          ver="$(head -1 VERSION)"     # e.g. go1.27.5-ohos
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          expected="go${tag#v}"
+          if [ "$ver" != "$expected" ]; then
+            echo "::error::VERSION ($ver) does not match tag $tag (expected $expected)"
+            exit 1
+          fi
+          asset="$ver-${{ matrix.host }}.tar.gz"
+          stage="$RUNNER_TEMP/stage"
+          rm -rf "$stage" && mkdir -p "$stage/$ver"
+
+          # Anchored excludes: '/pkg/' would drop upstream testdata under
+          # src/cmd/api/testdata/src/pkg. See §6.7.
+          rsync -a \
+            --exclude '/.git' --exclude '/.claude' --exclude '/CLAUDE.md' --exclude '/resume.sh' \
+            --exclude '/.ai-review' --exclude '/.gocache*' --exclude '/ohos-test-results*' \
+            --exclude '/bin/openharmony_*' --exclude '/pkg/tool/openharmony_*' \
+            --exclude '/misc/openharmony/loopbackhap/.hvigor' \
+            --exclude '/misc/openharmony/loopbackhap/.idea' \
+            --exclude '/misc/openharmony/loopbackhap/.clang-tidy' \
+            --exclude '/misc/openharmony/loopbackhap/.clangd' \
+            --exclude '/misc/openharmony/loopbackhap/local.properties' \
+            --exclude '/misc/openharmony/loopbackhap/oh_modules' \
+            --exclude '/misc/openharmony/loopbackhap/entry/build' \
+            --exclude '/misc/openharmony/loopbackhap/entry/.cxx' \
+            --exclude '/misc/openharmony/loopbackhap/entry/oh_modules' \
+            --exclude '/misc/openharmony/loopbackhap/entry/libs' \
+            --exclude '/misc/openharmony/loopbackhap/entry/oh-package-lock.json5' \
+            --exclude '.DS_Store' \
+            ./ "$stage/$ver/"
+
+          cd "$stage"
+          tar czf "$RUNNER_TEMP/$asset" "$ver"
+
+          cd "$RUNNER_TEMP"
+          f="$asset"
+          # Forbidden members must be absent (§6.8 acceptance list).
+          if tar tzf "$f" | grep -E 'ohos-test-results|\.DS_Store|\.hvigor|resume\.sh|^[^/]+/\.git/|local\.properties|/entry/build/|/\.claude/|/CLAUDE\.md$|^[^/]+/(bin|pkg/tool)/openharmony_[a-z0-9_]+/|\.ai-review|/\.gocache|\.idea/|\.cxx/|clang-tidy|clangd|oh_modules|entry/libs|oh-package-lock'; then
+            echo "::error::forbidden member found in tarball"
+            exit 1
+          fi
+          n=$(tar tzf "$f" | grep -c 'go_openharmony_.*_exec$' || true)
+          [ "$n" = 2 ] || {
+            echo "::error::expected 2 go_openharmony_*_exec wrappers, found $n"
+            exit 1
+          }
+
+          # Checksum with a relative filename so `shasum -c` works in any dir.
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$asset" > "$asset.sha256"
+            sha256sum -c "$asset.sha256"
+          else
+            shasum -a 256 "$asset" > "$asset.sha256"
+            shasum -a 256 -c "$asset.sha256"
+          fi
+
+          # Extract and build a smoke test from the extracted tree (§6.8).
+          rm -rf accept && mkdir -p accept
+          tar xzf "$f" -C accept
+          a="$RUNNER_TEMP/accept/$ver"
+          av=$("$a/bin/go" version)
+          case "$av" in
+          *-ohos*) echo "$av" ;;
+          *)
+            echo "::error::extracted go version missing -ohos: $av"
+            exit 1
+            ;;
+          esac
+          rm -rf smoke && mkdir -p smoke
+          cd smoke
+          printf 'package main\nfunc main(){}\n' > main.go
+          env PATH="$a/bin:$PATH" GOCACHE="$RUNNER_TEMP/smoke/.cache" \
+            GOOS=openharmony GOARCH=arm64 CGO_ENABLED=0 \
+            "$a/bin/go" build -o app main.go
+          test -s app
+          ls -lh "$RUNNER_TEMP/$asset" "$RUNNER_TEMP/$asset.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.host }}
+          path: |
+            ${{ runner.temp }}/*.tar.gz
+            ${{ runner.temp }}/*.tar.gz.sha256
+
+  publish:
+    needs: package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # No --clobber: never overwrite an asset that may already be published.
+      - name: Attach assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          ls -lh dist
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            notes="docs/ohos-release-notes-$TAG.md"
+            if [ -f "$notes" ]; then
+              gh release create "$TAG" --title "$TAG" --notes-file "$notes"
+            else
+              gh release create "$TAG" --title "$TAG" --generate-notes
+            fi
+          fi
+          gh release upload "$TAG" dist/*

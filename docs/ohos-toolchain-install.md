@@ -19,7 +19,14 @@
 
 ## 拿到与解包
 
-挑你宿主的那份（`<宿主>` = `darwin-arm64` 或 `linux-amd64`）：
+一键脚本（取最新 Release、校验 sha256、解到 `~/go1.27.5-ohos`）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sysit/ohos-go/main/ohos-go-install.sh | sh
+export PATH="$HOME/go1.27.5-ohos/bin:$PATH"
+```
+
+或手动挑你宿主的那份（`<宿主>` = `darwin-arm64` 或 `linux-amd64`）：
 
 ```bash
 shasum -a 256 -c go1.27.5-ohos-<宿主>.tar.gz.sha256   # Linux 用 sha256sum -c

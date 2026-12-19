@@ -74,6 +74,10 @@ an escape hatch: it needs a signed HAP (a Huawei debug profile bound to the bund
 UDID; the emulator accepts unsigned debug HAPs) and then still refuses to exec app-data files (see
 the pitfall below). Details: `docs/go-upgrade-guide.md` §4.5.
 
+## Conventions
+
+- **Release notes and commit messages must be in English.** This covers GitHub Release bodies and `docs/ohos-release-notes-*.md` as well as every git commit subject/body. The README is bilingual (Chinese + English); internal engineering docs (roadmap, test plan, upgrade guide) may stay Chinese.
+
 ## Architecture: the OpenHarmony port
 
 The port's defining trick is a **split identity**:
